@@ -144,12 +144,29 @@ export type ChunkSource = {
   get loader(): ChunkLoader;
 };
 
+/**
+ * One chunk as the source stores it, such as one zarr chunk, decoded.
+ *
+ * It can span several channels or timepoints. `data` is tightly packed in C
+ * order over `shape`, which is in source axis order and clipped to the array
+ * bounds at the edges.
+ */
+export type SourceChunk = {
+  data: ChunkData;
+  shape: number[];
+};
+
 export type ChunkLoader = {
   getSourceDimensionMap(): SourceDimensionMap;
 
   getBytesPerElement(): number;
 
-  loadChunkData(chunk: Chunk, signal: AbortSignal): Promise<void>;
+  /** Loads the source chunk at `index`, in source axis order, of `lod`. */
+  loadSourceChunk(
+    lod: number,
+    index: number[],
+    signal: AbortSignal
+  ): Promise<SourceChunk>;
 };
 
 export function coordToIndex(lod: SourceDimensionLod, coord: number): number {

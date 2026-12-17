@@ -2,8 +2,8 @@
 
 import * as zarr from "zarrita";
 import { openArrayFromParams, ZarrArrayParams } from "../zarr/open";
-import { isChunkData, ChunkData } from "../chunk";
-import { SliceSpec, processChunk } from "./chunk_processing";
+import { isChunkData, SourceChunk } from "../chunk";
+import { clipToArray } from "./chunk_processing";
 
 type ZarrWorkerMessageType = "getChunk" | "cancel";
 
@@ -14,7 +14,6 @@ export type ZarrWorkerRequest = {
       type: "getChunk";
       arrayParams: ZarrArrayParams;
       index: number[];
-      sliceSpec: SliceSpec;
     }
   | {
       type: "cancel";
@@ -27,7 +26,7 @@ export type ZarrWorkerResponse = {
   | {
       success: true;
       type: "getChunk";
-      data: ChunkData;
+      chunk: SourceChunk;
     }
   | {
       success: false;
@@ -45,8 +44,8 @@ self.addEventListener("message", async (e: MessageEvent<ZarrWorkerRequest>) => {
 
   try {
     if (type === "getChunk") {
-      const { arrayParams, index, sliceSpec } = e.data;
-      await handleGetChunkMessage(id, arrayParams, index, sliceSpec);
+      const { arrayParams, index } = e.data;
+      await handleGetChunkMessage(id, arrayParams, index);
     } else if (type === "cancel") {
       await handleCancelMessage(id);
     } else {
@@ -72,8 +71,7 @@ async function handleCancelMessage(id: number): Promise<void> {
 async function handleGetChunkMessage(
   id: number,
   arrayParams: ZarrArrayParams,
-  index: number[],
-  sliceSpec: SliceSpec
+  index: number[]
 ): Promise<void> {
   const abortController = new AbortController();
   activeRequests.set(id, abortController);
@@ -102,13 +100,19 @@ async function handleGetChunkMessage(
     );
   }
 
-  const sliceStart = performance.now();
-  const data = processChunk(chunk.data, chunk.shape, chunk.stride, sliceSpec);
-  performance.measure("processChunk", { start: sliceStart });
+  const clipStart = performance.now();
+  const clipped = clipToArray(
+    chunk.data,
+    chunk.shape,
+    chunk.stride,
+    index,
+    array.shape
+  );
+  performance.measure("clipToArray", { start: clipStart });
 
   try {
-    self.postMessage({ id, success: true, type: "getChunk", data }, [
-      data.buffer,
+    self.postMessage({ id, success: true, type: "getChunk", chunk: clipped }, [
+      clipped.data.buffer,
     ]);
   } catch (postError) {
     throw new Error(

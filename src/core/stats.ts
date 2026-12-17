@@ -16,6 +16,10 @@ export type MemoryStats = {
   cpuChunkBytes: number;
   /** Number of chunks in CPU memory, shared across all Idetik instances. */
   cpuChunkCount: number;
+  /** Bytes of decoded source chunks held in this instance's chunk cache. */
+  chunkCacheBytes: number;
+  /** Number of decoded source chunks held in this instance's chunk cache. */
+  chunkCacheCount: number;
   /** Bytes of texture data resident on this instance's GPU renderer. */
   gpuTextureBytes: number;
   /** Number of textures resident on this instance's GPU renderer. */

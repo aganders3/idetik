@@ -62,6 +62,12 @@ export type IdetikProps = {
    * every loaded chunk as soon as possible. Defaults to `4`.
    */
   gpuUploadBudgetMs?: number;
+  /**
+   * CPU memory budget in megabytes for decoded source chunks, kept so chunks
+   * evicted from the GPU reload without fetching or decoding again. Shared by
+   * all sources. Defaults to `512`.
+   */
+  chunkCacheMB?: number;
   /** Controls how the renderer produces the final image. */
   rendererSettings?: RendererSettings;
 };
@@ -221,7 +227,10 @@ export class Idetik {
       () => this.renderer_.gpuTextureBytes,
       memoryLimitBytes,
       params.maxConcurrentRequests,
-      params.gpuUploadBudgetMs
+      params.gpuUploadBudgetMs,
+      params.chunkCacheMB === undefined
+        ? undefined
+        : params.chunkCacheMB * 1024 * 1024
     );
     this.context_ = {
       chunkManager: this.chunkManager_,

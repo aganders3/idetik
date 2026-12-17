@@ -532,10 +532,11 @@ export class ChunkStoreView {
   ): void {
     const range = this.chunkIndexRange(bounds, lod);
     if (!range) return;
-    for (const c of channels) {
-      for (let zi = range.zMin; zi < range.zMax; ++zi) {
-        for (let yi = range.yMin; yi < range.yMax; ++yi) {
-          for (let xi = range.xMin; xi < range.xMax; ++xi) {
+    // Channels innermost, so channels sharing a source chunk load together.
+    for (let zi = range.zMin; zi < range.zMax; ++zi) {
+      for (let yi = range.yMin; yi < range.yMax; ++yi) {
+        for (let xi = range.xMin; xi < range.xMax; ++xi) {
+          for (const c of channels) {
             callback(this.store_.getChunk(lod, timeIndex, c, zi, yi, xi));
           }
         }
@@ -550,10 +551,10 @@ export class ChunkStoreView {
     callback: (chunk: Chunk) => void
   ): void {
     const count = this.store_.getChunkCounts(lod);
-    for (const c of channels) {
-      for (let zi = 0; zi < count.z; ++zi) {
-        for (let yi = 0; yi < count.y; ++yi) {
-          for (let xi = 0; xi < count.x; ++xi) {
+    for (let zi = 0; zi < count.z; ++zi) {
+      for (let yi = 0; yi < count.y; ++yi) {
+        for (let xi = 0; xi < count.x; ++xi) {
+          for (const c of channels) {
             callback(this.store_.getChunk(lod, timeIndex, c, zi, yi, xi));
           }
         }

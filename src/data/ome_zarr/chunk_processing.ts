@@ -1,96 +1,43 @@
-import { ChunkData, ChunkDataConstructor } from "../chunk";
+import { ChunkDataConstructor, ChunkData, SourceChunk } from "../chunk";
 
-export type SliceSpec = {
-  targetShape: { x: number; y: number; z: number };
-  chunkIndex: { c: number; t: number };
-  dimIndices: { x: number; y: number; z?: number; c?: number; t?: number };
-  cChunkSize?: number;
-  tChunkSize?: number;
-};
-
-export function processChunk(
-  receivedData: ChunkData,
-  receivedShape: number[],
-  receivedStride: number[],
-  spec: SliceSpec
-): ChunkData {
-  return sliceReceivedChunk(receivedData, receivedShape, receivedStride, spec);
-}
-
-function sliceReceivedChunk(
-  receivedData: ChunkData,
-  receivedShape: number[],
-  receivedStride: number[],
-  spec: SliceSpec
-): ChunkData {
-  const { targetShape, chunkIndex, dimIndices } = spec;
-
-  let stride = 1;
-  for (let i = receivedShape.length - 1; i >= 0; i--) {
-    if (receivedStride[i] !== stride) {
+// Zarr stores edge chunks at the full chunk shape. This clips a decoded chunk
+// to the part inside the array, copying only for edge chunks.
+export function clipToArray(
+  data: ChunkData,
+  shape: number[],
+  stride: number[],
+  index: number[],
+  arrayShape: number[]
+): SourceChunk {
+  let expected = 1;
+  for (let i = shape.length - 1; i >= 0; i--) {
+    if (stride[i] !== expected) {
       throw new Error(
-        `Chunk data is not tightly packed, stride=${JSON.stringify(receivedStride)}, shape=${JSON.stringify(receivedShape)}`
+        `Chunk data is not tightly packed, stride=${JSON.stringify(stride)}, shape=${JSON.stringify(shape)}`
       );
     }
-    stride *= receivedShape[i];
+    expected *= shape[i];
   }
 
-  const receivedSpatialShape = {
-    x: receivedShape[dimIndices.x],
-    y: receivedShape[dimIndices.y],
-    z: dimIndices.z !== undefined ? receivedShape[dimIndices.z] : targetShape.z,
-  };
-
-  if (
-    receivedSpatialShape.x < targetShape.x ||
-    receivedSpatialShape.y < targetShape.y ||
-    receivedSpatialShape.z < targetShape.z
-  ) {
-    throw new Error(
-      `Received chunk too small: expected ${JSON.stringify(targetShape)}, got ${JSON.stringify(receivedSpatialShape)}`
-    );
-  }
-
-  const cOffsetInSource = spec.cChunkSize ? chunkIndex.c % spec.cChunkSize : 0;
-  const tOffsetInSource = spec.tChunkSize ? chunkIndex.t % spec.tChunkSize : 0;
-
-  const compactSize = targetShape.x * targetShape.y * targetShape.z;
-
-  const cStride = dimIndices.c !== undefined ? receivedStride[dimIndices.c] : 0;
-  const tStride = dimIndices.t !== undefined ? receivedStride[dimIndices.t] : 0;
-
-  const srcOffset = tOffsetInSource * tStride + cOffsetInSource * cStride;
-
-  const receivedExactShape =
-    receivedSpatialShape.x === targetShape.x &&
-    receivedSpatialShape.y === targetShape.y &&
-    receivedSpatialShape.z === targetShape.z;
-
-  const noSlicingNeeded =
-    srcOffset === 0 &&
-    receivedData.length === compactSize &&
-    receivedExactShape;
-
-  if (noSlicingNeeded) {
-    return receivedData;
-  }
-
-  const compactData = new (receivedData.constructor as ChunkDataConstructor)(
-    compactSize
+  const clipped = shape.map((n, i) =>
+    Math.min(n, arrayShape[i] - index[i] * n)
   );
+  if (clipped.every((n, i) => n === shape[i])) return { data, shape };
 
-  const zStride = dimIndices.z !== undefined ? receivedStride[dimIndices.z] : 0;
-  const yStride = receivedStride[dimIndices.y];
-  let destOffset = 0;
-  for (let z = 0; z < targetShape.z; z++) {
-    const zStart = srcOffset + z * zStride;
-    for (let y = 0; y < targetShape.y; y++) {
-      const srcStart = zStart + y * yStride;
-      const srcEnd = srcStart + targetShape.x;
-      compactData.set(receivedData.subarray(srcStart, srcEnd), destOffset);
-      destOffset += targetShape.x;
+  const size = clipped.reduce((a, b) => a * b, 1);
+  const out = new (data.constructor as ChunkDataConstructor)(size);
+  const last = shape.length - 1;
+  const rowLength = clipped[last];
+  const rows = size / rowLength;
+  const position = new Array<number>(last).fill(0);
+  for (let row = 0; row < rows; row++) {
+    let start = 0;
+    for (let i = 0; i < last; i++) start += position[i] * stride[i];
+    out.set(data.subarray(start, start + rowLength), row * rowLength);
+    for (let i = last - 1; i >= 0; i--) {
+      if (++position[i] < clipped[i]) break;
+      position[i] = 0;
     }
   }
-
-  return compactData;
+  return { data: out, shape: clipped };
 }

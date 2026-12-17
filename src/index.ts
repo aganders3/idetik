@@ -89,6 +89,7 @@ export type { LayerState } from "./core/layer";
 export type { CaptureFrameBlobOptions, IdetikProps, Overlay } from "./idetik";
 export type { BloomSettings, RendererSettings } from "./core/renderer";
 export type { MemoryStats, RuntimeStats } from "./core/stats";
+export type { ChunkingOptions } from "./data/chunking";
 export type { QueueStats } from "./data/chunk_manager";
 export type {
   ChunkStats,

@@ -10,7 +10,7 @@ import {
 
 import { Texture2D } from "../objects/textures/texture_2d";
 import { Texture2DArray } from "../objects/textures/texture_2d_array";
-import { Texture3D } from "../objects/textures/texture_3d";
+import { Texture3D, type TextureRegion } from "../objects/textures/texture_3d";
 
 type TextureFormatInfo = {
   internalFormat: number;
@@ -128,7 +128,8 @@ export class WebGLTextures {
   public uploadTexture(texture: Texture, index = 0) {
     if (this.textures_.has(texture) && !texture.needsUpdate) return;
 
-    if (texture.data === null) {
+    const regions = this.isTexture3D(texture) ? texture.regions : null;
+    if (texture.data === null && regions === null) {
       throw new Error("Cannot upload a texture that has no CPU data");
     }
 
@@ -269,6 +270,8 @@ export class WebGLTextures {
         // https://developer.mozilla.org/en-US/docs/Web/API/WebGLRenderingContext/texSubImage2D#syntax
         data as ArrayBufferView
       );
+    } else if (this.isTexture3D(texture) && texture.regions) {
+      this.uploadRegions(texture, texture.regions, info, type);
     } else if (this.isTextureStorage3D(texture)) {
       this.gl_.texSubImage3D(
         type,
@@ -288,6 +291,44 @@ export class WebGLTextures {
         "Attempting to upload data for an unsupported texture type"
       );
     }
+  }
+
+  private uploadRegions(
+    texture: Texture3D,
+    regions: readonly TextureRegion[],
+    info: TextureFormatInfo,
+    type: number
+  ) {
+    const gl = this.gl_;
+    for (const { data, dataShape, from, to, size } of regions) {
+      gl.pixelStorei(gl.UNPACK_ROW_LENGTH, dataShape.x);
+      gl.pixelStorei(gl.UNPACK_IMAGE_HEIGHT, dataShape.y);
+      gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, from.x);
+      gl.pixelStorei(gl.UNPACK_SKIP_ROWS, from.y);
+      gl.pixelStorei(gl.UNPACK_SKIP_IMAGES, from.z);
+      const pixels =
+        texture.dataType === "half_float"
+          ? new Uint16Array(data.buffer, data.byteOffset, data.length)
+          : data;
+      gl.texSubImage3D(
+        type,
+        0,
+        to.x,
+        to.y,
+        to.z,
+        size.x,
+        size.y,
+        size.z,
+        info.format,
+        info.type,
+        pixels as ArrayBufferView
+      );
+    }
+    gl.pixelStorei(gl.UNPACK_ROW_LENGTH, 0);
+    gl.pixelStorei(gl.UNPACK_IMAGE_HEIGHT, 0);
+    gl.pixelStorei(gl.UNPACK_SKIP_PIXELS, 0);
+    gl.pixelStorei(gl.UNPACK_SKIP_ROWS, 0);
+    gl.pixelStorei(gl.UNPACK_SKIP_IMAGES, 0);
   }
 
   private getFilter(filter: TextureFilter, texture: Texture) {

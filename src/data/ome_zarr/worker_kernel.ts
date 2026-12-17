@@ -35,7 +35,11 @@ export type ZarrWorkerResponse = {
     }
 );
 
-const arrayCache = new Map<string, zarr.Array<zarr.DataType, zarr.Readable>>();
+// Holds opening arrays too, so a burst of requests opens each array once.
+const arrayCache = new Map<
+  string,
+  Promise<zarr.Array<zarr.DataType, zarr.Readable>>
+>();
 const ARRAY_CACHE_LIMIT = 100;
 const activeRequests = new Map<number, AbortController>();
 
@@ -129,24 +133,21 @@ async function getOrOpenArray(
 ): Promise<zarr.Array<zarr.DataType, zarr.Readable>> {
   const cacheKey = getArrayCacheKey(params);
   let array = arrayCache.get(cacheKey);
-  if (!array) {
+  if (array) {
+    arrayCache.delete(cacheKey);
+  } else {
     if (arrayCache.size >= ARRAY_CACHE_LIMIT) {
       const firstKey = arrayCache.keys().next().value;
       if (firstKey) arrayCache.delete(firstKey);
     }
-
-    try {
-      array = await openArrayFromParams(params);
-      arrayCache.set(cacheKey, array);
-    } catch (openError) {
+    array = openArrayFromParams(params).catch((openError) => {
+      arrayCache.delete(cacheKey);
       throw new Error(
         `Failed to open zarr array: ${openError instanceof Error ? openError.message : String(openError)}`
       );
-    }
-  } else {
-    arrayCache.delete(cacheKey);
-    arrayCache.set(cacheKey, array);
+    });
   }
+  arrayCache.set(cacheKey, array);
   return array;
 }
 

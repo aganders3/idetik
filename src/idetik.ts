@@ -56,8 +56,12 @@ export type IdetikProps = {
   memoryLimitMB?: number;
   /** Max in-flight chunk requests. Defaults to `8`. */
   maxConcurrentRequests?: number;
-  /** Max GPU texture uploads per frame. Defaults to `4`. */
-  maxGpuUploadsPerUpdate?: number;
+  /**
+   * Main-thread time in milliseconds to spend on GPU texture uploads per
+   * frame. At least one chunk is uploaded per frame. Use `Infinity` to upload
+   * every loaded chunk as soon as possible. Defaults to `4`.
+   */
+  gpuUploadBudgetMs?: number;
   /** Controls how the renderer produces the final image. */
   rendererSettings?: RendererSettings;
 };
@@ -217,7 +221,7 @@ export class Idetik {
       () => this.renderer_.gpuTextureBytes,
       memoryLimitBytes,
       params.maxConcurrentRequests,
-      params.maxGpuUploadsPerUpdate
+      params.gpuUploadBudgetMs
     );
     this.context_ = {
       chunkManager: this.chunkManager_,

@@ -23,7 +23,7 @@ export type QueueStats = {
 };
 
 const DEFAULT_MAX_CONCURRENT_REQUESTS = 8;
-const DEFAULT_MAX_GPU_UPLOADS_PER_UPDATE = 4;
+const DEFAULT_GPU_UPLOAD_BUDGET_MS = 4;
 
 export class ChunkManager {
   private readonly stores_: { source: ChunkSource; store: ChunkStore }[] = [];
@@ -35,7 +35,7 @@ export class ChunkManager {
   private readonly getGpuResidentBytes_: () => number;
   private memoryLimitBytes_: number;
   private oversizedWarned_ = false;
-  private readonly maxGpuUploadsPerUpdate_: number;
+  private readonly gpuUploadBudgetMs_: number;
 
   constructor(
     uploadTexture?: (texture: Texture) => void,
@@ -43,13 +43,13 @@ export class ChunkManager {
     getGpuResidentBytes: () => number = () => 0,
     memoryLimitBytes: number = Infinity,
     maxConcurrentRequests: number = DEFAULT_MAX_CONCURRENT_REQUESTS,
-    maxGpuUploadsPerUpdate: number = DEFAULT_MAX_GPU_UPLOADS_PER_UPDATE
+    gpuUploadBudgetMs: number = DEFAULT_GPU_UPLOAD_BUDGET_MS
   ) {
     this.uploadTexture_ = uploadTexture;
     this.disposeTexture_ = disposeTexture;
     this.getGpuResidentBytes_ = getGpuResidentBytes;
     this.memoryLimitBytes_ = memoryLimitBytes;
-    this.maxGpuUploadsPerUpdate_ = Math.max(1, maxGpuUploadsPerUpdate);
+    this.gpuUploadBudgetMs_ = Math.max(0, gpuUploadBudgetMs);
     this.queue_ = new ChunkQueue(maxConcurrentRequests);
   }
 
@@ -260,16 +260,18 @@ export class ChunkManager {
     if (!this.uploadTexture_ || this.awaitingUpload_.size === 0) return;
 
     const pending = [...this.awaitingUpload_.keys()].sort(comparePriority);
-    const count = Math.min(pending.length, this.maxGpuUploadsPerUpdate_);
+    const deadline = performance.now() + this.gpuUploadBudgetMs_;
 
-    for (let i = 0; i < count; i++) {
-      const chunk = pending[i];
+    // At least one upload per update, so a chunk that takes longer than the
+    // whole budget still makes progress.
+    for (const chunk of pending) {
       const store = this.awaitingUpload_.get(chunk)!;
       this.awaitingUpload_.delete(chunk);
       const texture = Texture3D.createWithChunk(chunk);
       this.uploadTexture_(texture);
       store.setChunkTexture(chunk, texture);
       clearChunkData(chunk);
+      if (performance.now() >= deadline) break;
     }
   }
 

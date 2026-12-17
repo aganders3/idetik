@@ -8,6 +8,10 @@ While the project is pre-1.0, breaking changes bump the minor version.
 
 ## [Unreleased]
 
+### Changed
+
+- **Breaking:** `maxGpuUploadsPerUpdate` is replaced by `gpuUploadBudgetMs` (default `4`), a per-frame time budget for GPU texture uploads. Small chunks are no longer limited to a few per frame. Pass `Infinity` to upload chunks as soon as they load.
+
 ## [0.55.0] - 2026-12-16
 
 ### Added

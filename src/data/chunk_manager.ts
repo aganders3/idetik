@@ -1,12 +1,17 @@
 import { Chunk, ChunkSource } from "./chunk";
 import { SliceAxes } from "../math/axes";
 import { ChunkQueue, comparePriority } from "./chunk_queue";
-import { chunkMemoryStats, clearChunkData } from "./chunk_memory";
+import { chunkMemoryStats, clearChunkData, setChunkData } from "./chunk_memory";
+import { ChunkCache, SourceChunkLru } from "./chunk_cache";
 import { ChunkStore } from "./chunk_store";
 import { computeSourceChunkStats, SourceChunkStats } from "./chunk_stats";
 import { ChunkStoreView } from "./chunk_store_view";
 import { ImageSourcePolicy } from "../core/image_source_policy";
-import { Texture, textureStorageBytes } from "../objects/textures/texture";
+import {
+  isTextureUnpackRowAlignment,
+  Texture,
+  textureStorageBytes,
+} from "../objects/textures/texture";
 import { Texture3D } from "../objects/textures/texture_3d";
 import { Logger } from "../utilities/logger";
 
@@ -24,9 +29,19 @@ export type QueueStats = {
 
 const DEFAULT_MAX_CONCURRENT_REQUESTS = 8;
 const DEFAULT_GPU_UPLOAD_BUDGET_MS = 4;
+const DEFAULT_CHUNK_CACHE_BYTES = 512 * 1024 * 1024;
+
+type StoreEntry = {
+  source: ChunkSource;
+  store: ChunkStore;
+  cache: ChunkCache;
+};
 
 export class ChunkManager {
-  private readonly stores_: { source: ChunkSource; store: ChunkStore }[] = [];
+  private readonly stores_: StoreEntry[] = [];
+  private readonly sourceChunks_: SourceChunkLru;
+  // Outlives stores so a source shown again reuses its cached source chunks.
+  private readonly caches_ = new WeakMap<ChunkSource, ChunkCache>();
   private readonly awaitingUpload_ = new Map<Chunk, ChunkStore>();
   private readonly queue_: ChunkQueue;
 
@@ -43,8 +58,10 @@ export class ChunkManager {
     getGpuResidentBytes: () => number = () => 0,
     memoryLimitBytes: number = Infinity,
     maxConcurrentRequests: number = DEFAULT_MAX_CONCURRENT_REQUESTS,
-    gpuUploadBudgetMs: number = DEFAULT_GPU_UPLOAD_BUDGET_MS
+    gpuUploadBudgetMs: number = DEFAULT_GPU_UPLOAD_BUDGET_MS,
+    chunkCacheBytes: number = DEFAULT_CHUNK_CACHE_BYTES
   ) {
+    this.sourceChunks_ = new SourceChunkLru(chunkCacheBytes);
     this.uploadTexture_ = uploadTexture;
     this.disposeTexture_ = disposeTexture;
     this.getGpuResidentBytes_ = getGpuResidentBytes;
@@ -70,7 +87,11 @@ export class ChunkManager {
   }
 
   public get memoryStats() {
-    return chunkMemoryStats();
+    return {
+      ...chunkMemoryStats(),
+      chunkCacheBytes: this.sourceChunks_.bytes,
+      chunkCacheCount: this.sourceChunks_.size,
+    };
   }
 
   public get sourceChunkStats(): SourceChunkStats[] {
@@ -87,19 +108,20 @@ export class ChunkManager {
     let store = this.stores_.find((s) => s.source === source)?.store;
     if (!store) {
       store = new ChunkStore(source.loader.getSourceDimensionMap());
-      this.stores_.push({ source, store });
+      let cache = this.caches_.get(source);
+      if (!cache) {
+        cache = new ChunkCache(source.loader, this.sourceChunks_);
+        this.caches_.set(source, cache);
+      }
+      this.stores_.push({ source, store, cache });
     }
     return store.addView(policy, axes);
   }
 
   public update() {
-    const candidates: {
-      source: ChunkSource;
-      store: ChunkStore;
-      chunk: Chunk;
-    }[] = [];
+    const candidates: (StoreEntry & { chunk: Chunk })[] = [];
 
-    for (const { source, store } of this.stores_) {
+    for (const { source, store, cache } of this.stores_) {
       const updatedChunks = store.updateAndCollectChunkChanges();
 
       for (const chunk of updatedChunks) {
@@ -108,7 +130,7 @@ export class ChunkManager {
         } else {
           chunk.releasedAt = undefined;
           if (chunk.state === "queued") {
-            candidates.push({ source, store, chunk });
+            candidates.push({ source, store, cache, chunk });
           }
         }
       }
@@ -150,9 +172,7 @@ export class ChunkManager {
     if (chunk.state === "loaded") chunk.state = "unloaded";
   }
 
-  private enqueueWithinBudget(
-    candidates: { source: ChunkSource; store: ChunkStore; chunk: Chunk }[]
-  ) {
+  private enqueueWithinBudget(candidates: (StoreEntry & { chunk: Chunk })[]) {
     if (candidates.length === 0) {
       this.oversizedWarned_ = false;
       return;
@@ -164,7 +184,7 @@ export class ChunkManager {
     const victims = this.evictionCandidates();
     let oversized = false;
 
-    for (const { source, store, chunk } of candidates) {
+    for (const { source, store, cache, chunk } of candidates) {
       const bytes = this.chunkBytes(source, chunk);
 
       // A chunk that can never fit must not trigger eviction. It would drain
@@ -188,8 +208,15 @@ export class ChunkManager {
       committedBytes += bytes;
       if (this.queue_.has(chunk)) continue;
       this.queue_.enqueue(chunk, async (signal) => {
-        await source.loader.loadChunkData(chunk, signal);
-        if (!signal.aborted) this.awaitingUpload_.set(chunk, store);
+        const data = await cache.loadChunkData(chunk, signal);
+        if (signal.aborted) return;
+        const rowAlignment = data.BYTES_PER_ELEMENT;
+        if (!isTextureUnpackRowAlignment(rowAlignment)) {
+          throw new Error(`Unsupported row alignment ${rowAlignment}`);
+        }
+        chunk.rowAlignmentBytes = rowAlignment;
+        setChunkData(chunk, data);
+        this.awaitingUpload_.set(chunk, store);
       });
     }
 

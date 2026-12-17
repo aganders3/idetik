@@ -1,14 +1,11 @@
 import * as zarr from "zarrita";
 
-import { Chunk, SourceDimension, SourceDimensionMap } from "../chunk";
-import { setChunkData } from "../chunk_memory";
-import { isTextureUnpackRowAlignment } from "../../objects/textures/texture";
+import { SourceChunk, SourceDimension, SourceDimensionMap } from "../chunk";
 
 import { Image as OmeZarrImage } from "./0.5/image";
 
 import { ZarrArrayParams } from "../zarr/open";
-import { SliceSpec } from "./chunk_processing";
-import { fetchAndProcessChunk } from "./worker_pool";
+import { fetchSourceChunk } from "./worker_pool";
 
 type OmeZarrImageLoaderProps = {
   metadata: OmeZarrImage["ome"]["multiscales"][number];
@@ -43,67 +40,14 @@ export class OmeZarrImageLoader {
     return this.bytesPerElement_;
   }
 
-  public async loadChunkData(chunk: Chunk, signal: AbortSignal) {
-    const chunkCoords: number[] = [];
-    chunkCoords[this.dimensions_.x.index] = chunk.chunkIndex.x;
-    chunkCoords[this.dimensions_.y.index] = chunk.chunkIndex.y;
-    if (this.dimensions_.z) {
-      chunkCoords[this.dimensions_.z.index] = chunk.chunkIndex.z;
-    }
-
-    // internal (ChunkStore) chunks have size 1 in C and T
-    // so divide by the actual chunkSize to get the chunkCoord here
-    if (this.dimensions_.c) {
-      const cLod = this.dimensions_.c.lods[chunk.lod];
-      chunkCoords[this.dimensions_.c.index] = Math.floor(
-        chunk.chunkIndex.c / cLod.chunkSize
-      );
-    }
-    if (this.dimensions_.t) {
-      const tLod = this.dimensions_.t.lods[chunk.lod];
-      chunkCoords[this.dimensions_.t.index] = Math.floor(
-        chunk.chunkIndex.t / tLod.chunkSize
-      );
-    }
-
-    const array = this.arrays_[chunk.lod];
-    const arrayParams = this.arrayParams_[chunk.lod];
-
-    const cLod = this.dimensions_.c?.lods[chunk.lod];
-    const tLod = this.dimensions_.t?.lods[chunk.lod];
-
-    const sliceSpec: SliceSpec = {
-      targetShape: chunk.shape,
-      chunkIndex: { c: chunk.chunkIndex.c, t: chunk.chunkIndex.t },
-      dimIndices: {
-        x: this.dimensions_.x.index,
-        y: this.dimensions_.y.index,
-        z: this.dimensions_.z?.index,
-        c: this.dimensions_.c?.index,
-        t: this.dimensions_.t?.index,
-      },
-      cChunkSize: cLod?.chunkSize,
-      tChunkSize: tLod?.chunkSize,
-    };
-
-    // NOTE: if source chunks have multiple channels/timepoints
-    // this results in duplicate fetching and decompression
-    const data = await fetchAndProcessChunk(
-      array,
-      arrayParams,
-      chunkCoords,
-      sliceSpec,
-      { signal }
-    );
-
-    const rowAlignment = data.BYTES_PER_ELEMENT;
-    if (!isTextureUnpackRowAlignment(rowAlignment)) {
-      throw new Error(
-        "Invalid row alignment value. Possible values are 1, 2, 4, or 8"
-      );
-    }
-    chunk.rowAlignmentBytes = rowAlignment;
-    setChunkData(chunk, data);
+  public loadSourceChunk(
+    lod: number,
+    index: number[],
+    signal: AbortSignal
+  ): Promise<SourceChunk> {
+    return fetchSourceChunk(this.arrays_[lod], this.arrayParams_[lod], index, {
+      signal,
+    });
   }
 }
 

@@ -1,16 +1,16 @@
 import * as zarr from "zarrita";
 import { Logger } from "../../utilities/logger";
 import { ZarrArrayParams } from "../zarr/open";
-import { isChunkData, ChunkData } from "../chunk";
+import { isChunkData, SourceChunk } from "../chunk";
 import { ZarrWorkerRequest, ZarrWorkerResponse } from "./worker_kernel";
-import { SliceSpec, processChunk } from "./chunk_processing";
+import { clipToArray } from "./chunk_processing";
 // "inline" import to ensure worker code works in dependent projects
 // this is a workaround for a vite limitation when building a library
 // see https://github.com/vitejs/vite/issues/11672
 import WorkerKernel from "./worker_kernel.ts?worker&inline";
 
 type PendingGetChunkRequest = {
-  resolve: (value: ChunkData) => void;
+  resolve: (value: SourceChunk) => void;
   reject: (error: Error) => void;
   abortListener?: () => void;
   abortSignal?: AbortSignal;
@@ -79,7 +79,7 @@ function handleWorkerMessage(
   }
 
   if (success && e.data.type === "getChunk") {
-    pending.resolve(e.data.data);
+    pending.resolve(e.data.chunk);
   } else if (!success) {
     pending.reject(new Error(e.data.error || "Unknown worker error"));
   }
@@ -151,12 +151,11 @@ function getLeastBusyWorker(): WorkerInstance {
   return workerPool.sort((a, b) => a.pendingCount - b.pendingCount)[0];
 }
 
-async function fetchAndProcessChunkInWorker(
+async function fetchChunkInWorker(
   zarrParams: ZarrArrayParams,
   chunkIndex: number[],
-  sliceSpec: SliceSpec,
   options?: { signal?: AbortSignal }
-): Promise<ChunkData> {
+): Promise<SourceChunk> {
   return new Promise((resolve, reject) => {
     const workerInstance = getLeastBusyWorker();
 
@@ -204,7 +203,6 @@ async function fetchAndProcessChunkInWorker(
       type: "getChunk",
       arrayParams: zarrParams,
       index: chunkIndex,
-      sliceSpec,
     } as ZarrWorkerRequest);
   });
 }
@@ -232,21 +230,15 @@ function ensureWorkerPool(): void {
   }
 }
 
-export async function fetchAndProcessChunk(
+export async function fetchSourceChunk(
   array: zarr.Array<zarr.DataType, zarr.Readable>,
   arrayParams: ZarrArrayParams,
   chunkCoords: number[],
-  sliceSpec: SliceSpec,
   options?: { signal?: AbortSignal }
-): Promise<ChunkData> {
+): Promise<SourceChunk> {
   ensureWorkerPool();
   try {
-    return await fetchAndProcessChunkInWorker(
-      arrayParams,
-      chunkCoords,
-      sliceSpec,
-      options
-    );
+    return await fetchChunkInWorker(arrayParams, chunkCoords, options);
   } catch (error) {
     if (error instanceof DOMException && error.name === "AbortError") {
       throw error;
@@ -259,11 +251,12 @@ export async function fetchAndProcessChunk(
         `Unsupported chunk data type: ${rawChunk.data.constructor.name}`
       );
     }
-    return processChunk(
+    return clipToArray(
       rawChunk.data,
       rawChunk.shape,
       rawChunk.stride,
-      sliceSpec
+      chunkCoords,
+      array.shape
     );
   }
 }

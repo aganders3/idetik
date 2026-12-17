@@ -59,6 +59,8 @@ export type IdetikProps = {
   maxConcurrentRequests?: number;
   /** Max GPU texture uploads per frame. Defaults to `4`. */
   maxGpuUploadsPerUpdate?: number;
+  /** CPU budget for decoded source chunks kept after upload, so reloading them after GPU eviction skips the fetch. Defaults to `512`. */
+  chunkCacheMB?: number;
   /** How source chunks are cut into bricks. Sources can override it. Defaults to the source chunks. */
   brickShape?: BrickShapeOptions;
   /** Controls how the renderer produces the final image. */
@@ -221,7 +223,10 @@ export class Idetik {
       memoryLimitBytes,
       params.maxConcurrentRequests,
       params.maxGpuUploadsPerUpdate,
-      params.brickShape
+      params.brickShape,
+      params.chunkCacheMB !== undefined
+        ? params.chunkCacheMB * 1024 * 1024
+        : undefined
     );
     this.context_ = {
       chunkManager: this.chunkManager_,

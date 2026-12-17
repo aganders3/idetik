@@ -4,6 +4,9 @@ import { ChunkQueue, comparePriority } from "./chunk_queue";
 import { chunkMemoryStats, clearChunkData } from "./chunk_memory";
 import { ChunkStore } from "./chunk_store";
 import { BrickShapeOptions } from "./brick_shape";
+import { DecodedChunkLru } from "./chunk_cache";
+
+const DEFAULT_CHUNK_CACHE_BYTES = 512 * 1024 * 1024;
 import { computeSourceChunkStats, SourceChunkStats } from "./chunk_stats";
 import { ChunkStoreView } from "./chunk_store_view";
 import { ImageSourcePolicy } from "../core/image_source_policy";
@@ -38,6 +41,7 @@ export class ChunkManager {
   private oversizedWarned_ = false;
   private readonly maxGpuUploadsPerUpdate_: number;
   private readonly brickShape_: BrickShapeOptions;
+  private readonly decoded_: DecodedChunkLru;
 
   constructor(
     uploadTexture?: (texture: Texture) => void,
@@ -46,9 +50,11 @@ export class ChunkManager {
     memoryLimitBytes: number = Infinity,
     maxConcurrentRequests: number = DEFAULT_MAX_CONCURRENT_REQUESTS,
     maxGpuUploadsPerUpdate: number = DEFAULT_MAX_GPU_UPLOADS_PER_UPDATE,
-    brickShape: BrickShapeOptions = {}
+    brickShape: BrickShapeOptions = {},
+    chunkCacheBytes: number = DEFAULT_CHUNK_CACHE_BYTES
   ) {
     this.brickShape_ = brickShape;
+    this.decoded_ = new DecodedChunkLru(chunkCacheBytes);
     this.uploadTexture_ = uploadTexture;
     this.disposeTexture_ = disposeTexture;
     this.getGpuResidentBytes_ = getGpuResidentBytes;
@@ -74,7 +80,19 @@ export class ChunkManager {
   }
 
   public get memoryStats() {
-    return chunkMemoryStats();
+    return {
+      ...chunkMemoryStats(),
+      chunkCacheBytes: this.decoded_.bytes,
+      chunkCacheCount: this.decoded_.size,
+    };
+  }
+
+  public get chunkCacheBytes(): number {
+    return this.decoded_.capacityBytes;
+  }
+
+  public set chunkCacheBytes(value: number) {
+    this.decoded_.capacityBytes = value;
   }
 
   public get sourceChunkStats(): SourceChunkStats[] {
@@ -93,7 +111,8 @@ export class ChunkManager {
       store = new ChunkStore(
         source.loader.getSourceDimensionMap(),
         source.loader,
-        { ...this.brickShape_, ...source.brickShape }
+        { ...this.brickShape_, ...source.brickShape },
+        this.decoded_
       );
       this.stores_.push({ source, store });
     }
@@ -141,6 +160,7 @@ export class ChunkManager {
         this.disposeChunkTexture(store, chunk);
         chunk.state = "unloaded";
       }
+      store.chunkCache?.dispose();
       this.stores_.splice(i, 1);
     }
   }

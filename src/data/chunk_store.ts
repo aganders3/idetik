@@ -6,12 +6,8 @@ import { ChunkStoreView } from "./chunk_store_view";
 import { ImageSourcePolicy } from "../core/image_source_policy";
 import { Texture } from "../objects/textures/texture";
 import { BrickShapeOptions, SpatialExtent, brickShapes } from "./brick_shape";
-import { ChunkCache, ChunkKey } from "./chunk_cache";
+import { ChunkCache, ChunkKey, DecodedChunkLru } from "./chunk_cache";
 import { setChunkData } from "./chunk_memory";
-
-// Decoded chunks are only reused when a chunk feeds several bricks, i.e. when
-// bricks split chunks; otherwise the cache just merges in-flight requests.
-const SPLICING_CHUNK_CACHE_BYTES = 256 * 1024 * 1024;
 
 // The store's Chunks are bricks: the residency grid shared by every view of the
 // source. Brick shape starts from the source chunk shape and is tuned by
@@ -33,7 +29,8 @@ export class ChunkStore {
   constructor(
     dimensions: SourceDimensionMap,
     loader?: ChunkLoader,
-    brickOptions?: BrickShapeOptions
+    brickOptions?: BrickShapeOptions,
+    lru: DecodedChunkLru = new DecodedChunkLru(0)
   ) {
     this.dimensions_ = dimensions;
     this.lowestResLOD_ = this.dimensions_.numLods - 1;
@@ -56,11 +53,7 @@ export class ChunkStore {
     }
 
     if (loader) {
-      this.cache_ = new ChunkCache(
-        loader,
-        dimensions,
-        this.bricksSplitChunks() ? SPLICING_CHUNK_CACHE_BYTES : 0
-      );
+      this.cache_ = new ChunkCache(loader, dimensions, lru);
     }
   }
 
@@ -70,15 +63,6 @@ export class ChunkStore {
 
   public brickShape(lod: number): Readonly<SpatialExtent> {
     return this.brickShapes_[lod];
-  }
-
-  private bricksSplitChunks(): boolean {
-    return this.brickShapes_.some((shape, lod) =>
-      (["x", "y", "z"] as const).some((axis) => {
-        const d = this.dimensions_[axis]?.lods[lod];
-        return d !== undefined && shape[axis] < Math.min(d.chunkSize, d.size);
-      })
-    );
   }
 
   // Fills `brick.data` from the source chunks it overlaps. A brick that is

@@ -1,8 +1,14 @@
 import { Chunk, ChunkSource } from "./chunk";
 import { SliceAxes } from "../math/axes";
 import { ChunkQueue, comparePriority } from "./chunk_queue";
-import { chunkMemoryStats, clearChunkData, setChunkData } from "./chunk_memory";
-import { ChunkCache, SourceChunkLru } from "./chunk_cache";
+import {
+  chunkMemoryStats,
+  clearChunkData,
+  setChunkData,
+  setChunkRegions,
+} from "./chunk_memory";
+import { ChunkingOptions } from "./chunking";
+import { ChunkCache, RequestLimiter, SourceChunkLru } from "./chunk_cache";
 import { ChunkStore } from "./chunk_store";
 import { computeSourceChunkStats, SourceChunkStats } from "./chunk_stats";
 import { ChunkStoreView } from "./chunk_store_view";
@@ -40,6 +46,8 @@ type StoreEntry = {
 export class ChunkManager {
   private readonly stores_: StoreEntry[] = [];
   private readonly sourceChunks_: SourceChunkLru;
+  private readonly chunking_: ChunkingOptions;
+  private readonly requests_: RequestLimiter;
   // Outlives stores so a source shown again reuses its cached source chunks.
   private readonly caches_ = new WeakMap<ChunkSource, ChunkCache>();
   private readonly awaitingUpload_ = new Map<Chunk, ChunkStore>();
@@ -59,15 +67,20 @@ export class ChunkManager {
     memoryLimitBytes: number = Infinity,
     maxConcurrentRequests: number = DEFAULT_MAX_CONCURRENT_REQUESTS,
     gpuUploadBudgetMs: number = DEFAULT_GPU_UPLOAD_BUDGET_MS,
-    chunkCacheBytes: number = DEFAULT_CHUNK_CACHE_BYTES
+    chunkCacheBytes: number = DEFAULT_CHUNK_CACHE_BYTES,
+    chunking: ChunkingOptions = {}
   ) {
+    this.chunking_ = chunking;
     this.sourceChunks_ = new SourceChunkLru(chunkCacheBytes);
     this.uploadTexture_ = uploadTexture;
     this.disposeTexture_ = disposeTexture;
     this.getGpuResidentBytes_ = getGpuResidentBytes;
     this.memoryLimitBytes_ = memoryLimitBytes;
     this.gpuUploadBudgetMs_ = Math.max(0, gpuUploadBudgetMs);
-    this.queue_ = new ChunkQueue(maxConcurrentRequests);
+    this.requests_ = new RequestLimiter(maxConcurrentRequests);
+    // Requests are capped below the queue, so chunks sharing source chunks
+    // or needing several still keep every request slot busy.
+    this.queue_ = new ChunkQueue(2 * maxConcurrentRequests);
   }
 
   public get memoryLimitBytes(): number {
@@ -107,10 +120,17 @@ export class ChunkManager {
   ): ChunkStoreView {
     let store = this.stores_.find((s) => s.source === source)?.store;
     if (!store) {
-      store = new ChunkStore(source.loader.getSourceDimensionMap());
+      store = new ChunkStore(source.loader.getSourceDimensionMap(), {
+        ...this.chunking_,
+        ...source.chunking,
+      });
       let cache = this.caches_.get(source);
       if (!cache) {
-        cache = new ChunkCache(source.loader, this.sourceChunks_);
+        cache = new ChunkCache(
+          source.loader,
+          this.sourceChunks_,
+          this.requests_
+        );
         this.caches_.set(source, cache);
       }
       this.stores_.push({ source, store, cache });
@@ -208,14 +228,17 @@ export class ChunkManager {
       committedBytes += bytes;
       if (this.queue_.has(chunk)) continue;
       this.queue_.enqueue(chunk, async (signal) => {
-        const data = await cache.loadChunkData(chunk, signal);
+        const shape = store.chunkShape(chunk.lod);
+        const loaded = await cache.loadChunk(chunk, shape, signal);
         if (signal.aborted) return;
+        const data = "data" in loaded ? loaded.data : loaded.regions[0].data;
         const rowAlignment = data.BYTES_PER_ELEMENT;
         if (!isTextureUnpackRowAlignment(rowAlignment)) {
           throw new Error(`Unsupported row alignment ${rowAlignment}`);
         }
         chunk.rowAlignmentBytes = rowAlignment;
-        setChunkData(chunk, data);
+        if ("data" in loaded) setChunkData(chunk, loaded.data);
+        else setChunkRegions(chunk, loaded.regions);
         this.awaitingUpload_.set(chunk, store);
       });
     }

@@ -5,10 +5,12 @@ import { Logger } from "../utilities/logger";
 import { ChunkStoreView } from "./chunk_store_view";
 import { ImageSourcePolicy } from "../core/image_source_policy";
 import { Texture } from "../objects/textures/texture";
+import { ChunkingOptions, SpatialShape, chunkShapes } from "./chunking";
 
 export class ChunkStore {
   // One map per LOD, keyed by the chunk's index within that LOD's grid.
   private readonly chunks_: Map<number, Chunk>[] = [];
+  private readonly chunkShapes_: SpatialShape[];
   private readonly grids_: { x: number; y: number; z: number }[] = [];
   private readonly chunksT_: number;
   private readonly chunksC_: number;
@@ -18,8 +20,9 @@ export class ChunkStore {
   private hasHadViews_ = false;
   private readonly resident_ = new Set<Chunk>();
 
-  constructor(dimensions: SourceDimensionMap) {
+  constructor(dimensions: SourceDimensionMap, chunking?: ChunkingOptions) {
     this.dimensions_ = dimensions;
+    this.chunkShapes_ = chunkShapes(dimensions, chunking);
     this.lowestResLOD_ = this.dimensions_.numLods - 1;
 
     this.validateXYScaleRatios();
@@ -27,12 +30,13 @@ export class ChunkStore {
     this.chunksC_ = this.getAndValidateChannelDimension().size;
 
     for (let lod = 0; lod < this.dimensions_.numLods; ++lod) {
+      const shape = this.chunkShapes_[lod];
       const xLod = this.dimensions_.x.lods[lod];
       const yLod = this.dimensions_.y.lods[lod];
       const zLod = this.dimensions_.z?.lods[lod];
-      const x = Math.ceil(xLod.size / xLod.chunkSize);
-      const y = Math.ceil(yLod.size / yLod.chunkSize);
-      const z = zLod ? Math.ceil(zLod.size / zLod.chunkSize) : 1;
+      const x = Math.ceil(xLod.size / shape.x);
+      const y = Math.ceil(yLod.size / shape.y);
+      const z = zLod ? Math.ceil(zLod.size / shape.z) : 1;
       this.grids_.push({ x, y, z });
       this.chunks_.push(new Map());
     }
@@ -69,7 +73,7 @@ export class ChunkStore {
     const xLod = this.dimensions_.x.lods[lod];
     const yLod = this.dimensions_.y.lods[lod];
     const zLod = this.dimensions_.z?.lods[lod];
-    const chunkDepth = zLod?.chunkSize ?? 1;
+    const shape = this.chunkShapes_[lod];
     return {
       state: "unloaded",
       lod,
@@ -78,9 +82,9 @@ export class ChunkStore {
       priority: null,
       orderKey: null,
       shape: {
-        x: Math.min(xLod.chunkSize, xLod.size - x * xLod.chunkSize),
-        y: Math.min(yLod.chunkSize, yLod.size - y * yLod.chunkSize),
-        z: Math.min(chunkDepth, (zLod?.size ?? 1) - z * chunkDepth),
+        x: Math.min(shape.x, xLod.size - x * shape.x),
+        y: Math.min(shape.y, yLod.size - y * shape.y),
+        z: Math.min(shape.z, (zLod?.size ?? 1) - z * shape.z),
         c: 1,
       },
       rowAlignmentBytes: 1,
@@ -91,12 +95,9 @@ export class ChunkStore {
         z: zLod?.scale ?? 1,
       },
       offset: {
-        x: xLod.translation + x * xLod.chunkSize * xLod.scale,
-        y: yLod.translation + y * yLod.chunkSize * yLod.scale,
-        z:
-          zLod !== undefined
-            ? zLod.translation + z * chunkDepth * zLod.scale
-            : 0,
+        x: xLod.translation + x * shape.x * xLod.scale,
+        y: yLod.translation + y * shape.y * yLod.scale,
+        z: zLod !== undefined ? zLod.translation + z * shape.z * zLod.scale : 0,
       },
     };
   }
@@ -121,6 +122,11 @@ export class ChunkStore {
 
   public getChunkCounts(lod: number): { x: number; y: number; z: number } {
     return this.grids_[lod];
+  }
+
+  /** Shape of the Idetik chunks at `lod`, before clipping at the edges. */
+  public chunkShape(lod: number): Readonly<SpatialShape> {
+    return this.chunkShapes_[lod];
   }
 
   public hasChunksAtTime(timeIndex: number): boolean {

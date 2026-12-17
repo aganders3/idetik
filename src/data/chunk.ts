@@ -2,6 +2,8 @@ import {
   type Texture,
   TextureUnpackRowAlignment,
 } from "../objects/textures/texture";
+import type { TextureRegion } from "../objects/textures/texture_3d";
+import type { ChunkingOptions } from "./chunking";
 import { Logger } from "../utilities/logger";
 import { mat4, vec3 } from "gl-matrix";
 import { AxisComponent, SliceAxes } from "../math/axes";
@@ -39,8 +41,16 @@ export type ChunkViewState = {
   orderKey: number | null;
 };
 
+/**
+ * Idetik's unit of loading, GPU residency and drawing: one channel and
+ * timepoint of a box of one LOD. Its shape comes from the source's stored
+ * chunks (see {@link SourceChunk}) adjusted by {@link ChunkingOptions}, so one
+ * chunk can be part of a source chunk or span several.
+ */
 export type Chunk = {
   data?: ChunkData;
+  /** Boxes of source chunks to assemble on the GPU, when not in `data`. */
+  regions?: TextureRegion[];
   texture?: Texture;
   releasedAt?: DOMHighResTimeStamp;
   state: "unloaded" | "queued" | "loading" | "loaded";
@@ -142,6 +152,8 @@ export type SliceCoordinates = {
 
 export type ChunkSource = {
   get loader(): ChunkLoader;
+  /** Overrides the application's chunking for this source. */
+  readonly chunking?: ChunkingOptions;
 };
 
 /**

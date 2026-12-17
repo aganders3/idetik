@@ -1,10 +1,28 @@
 import { DataTextureTypedArray, Texture, bufferToDataType } from "./texture";
 import { Chunk } from "../../data/chunk";
 
+type Extent = { x: number; y: number; z: number };
+
+/**
+ * A box of a larger 3D array, uploaded to part of a texture.
+ *
+ * `data` holds the whole array of `dataShape`, x fastest. The box of `size`
+ * starting at `from` in the array is written to `to` in the texture, so
+ * assembling a texture from several arrays needs no CPU copy.
+ */
+export type TextureRegion = {
+  data: DataTextureTypedArray;
+  dataShape: Extent;
+  from: Extent;
+  to: Extent;
+  size: Extent;
+};
+
 export class Texture3D extends Texture {
   private readonly width_: number;
   private readonly height_: number;
   private readonly depth_: number;
+  private regions_: TextureRegion[] | null = null;
 
   constructor(
     data: DataTextureTypedArray,
@@ -38,8 +56,19 @@ export class Texture3D extends Texture {
     return this.depth_;
   }
 
+  /** Boxes to upload instead of `data`, when the texture is assembled. */
+  public get regions(): readonly TextureRegion[] | null {
+    return this.regions_;
+  }
+
+  public override releaseCpuData(): void {
+    super.releaseCpuData();
+    this.regions_ = null;
+  }
+
   public static createWithChunk(chunk: Chunk) {
-    const source = chunk.data;
+    const regions = chunk.regions;
+    const source = chunk.data ?? regions?.[0]?.data;
     if (!source) {
       throw new Error(
         "Unable to create texture, chunk data is not initialized."
@@ -52,6 +81,10 @@ export class Texture3D extends Texture {
       chunk.shape.y,
       chunk.shape.z
     );
+    if (!chunk.data && regions) {
+      texture.data_ = null;
+      texture.regions_ = regions;
+    }
     texture.unpackAlignment = chunk.rowAlignmentBytes;
     return texture;
   }

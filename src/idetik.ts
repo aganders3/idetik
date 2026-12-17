@@ -1,3 +1,4 @@
+import type { ChunkingOptions } from "./data/chunking";
 import { WebGLRenderer } from "./renderers/webgl_renderer";
 import { Logger } from "./utilities/logger";
 import { ChunkManager } from "./data/chunk_manager";
@@ -54,7 +55,7 @@ export type IdetikProps = {
   showStats?: boolean;
   /** Memory budget for chunk data. Defaults to `2048`. */
   memoryLimitMB?: number;
-  /** Max in-flight chunk requests. Defaults to `8`. */
+  /** Max source chunk requests in flight across all sources. Defaults to `8`. */
   maxConcurrentRequests?: number;
   /**
    * Main-thread time in milliseconds to spend on GPU texture uploads per
@@ -68,6 +69,11 @@ export type IdetikProps = {
    * all sources. Defaults to `512`.
    */
   chunkCacheMB?: number;
+  /**
+   * How chunks are shaped from each source's stored chunks. Sources can
+   * override it with their own `chunking`. Defaults to the stored chunks.
+   */
+  chunking?: ChunkingOptions;
   /** Controls how the renderer produces the final image. */
   rendererSettings?: RendererSettings;
 };
@@ -230,7 +236,8 @@ export class Idetik {
       params.gpuUploadBudgetMs,
       params.chunkCacheMB === undefined
         ? undefined
-        : params.chunkCacheMB * 1024 * 1024
+        : params.chunkCacheMB * 1024 * 1024,
+      params.chunking
     );
     this.context_ = {
       chunkManager: this.chunkManager_,

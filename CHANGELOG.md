@@ -10,6 +10,7 @@ While the project is pre-1.0, breaking changes bump the minor version.
 
 ### Added
 
+- `chunking` option and `ChunkSource.chunking` override (`ChunkingOptions` with `minEdge` and `maxEdge`): shape Idetik chunks by merging small source chunks or splitting large ones. Chunks are assembled on the GPU from boxes of cached source chunks without CPU copies. Defaults to the source chunks.
 - `chunkCacheMB` option (default `512`): CPU memory for decoded source chunks, shared by all sources. Chunks evicted from the GPU, or shown again after their layer is removed, reload without fetching or decoding.
 - `MemoryStats.chunkCacheBytes` and `MemoryStats.chunkCacheCount`.
 
@@ -17,6 +18,11 @@ While the project is pre-1.0, breaking changes bump the minor version.
 
 - Channels and timepoints stored in the same source chunk are fetched and decoded once instead of once each.
 - Chunks load in spatial order with all channels of a region together, instead of one channel at a time.
+- `maxConcurrentRequests` now caps source chunk requests across all sources, rather than chunks being loaded.
+
+### Fixed
+
+- Each decode worker opens an array once, instead of once per request that arrives while it is opening.
 - **Breaking:** `maxGpuUploadsPerUpdate` is replaced by `gpuUploadBudgetMs` (default `4`), a per-frame time budget for GPU texture uploads. Small chunks are no longer limited to a few per frame. Pass `Infinity` to upload chunks as soon as they load.
 
 ## [0.55.0] - 2026-12-16

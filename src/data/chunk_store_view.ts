@@ -497,13 +497,16 @@ export class ChunkStoreView {
     const yLod = dim.y.lods[lod];
     const zLod = dim.z?.lods[lod];
 
-    const xCount = Math.ceil(xLod.size / xLod.chunkSize);
-    const yCount = Math.ceil(yLod.size / yLod.chunkSize);
-    const zCount = zLod ? Math.ceil(zLod.size / zLod.chunkSize) : 1;
+    const brick = this.store_.layout.brickShape(lod);
+    const {
+      x: xCount,
+      y: yCount,
+      z: zCount,
+    } = this.store_.layout.gridShape(lod);
 
-    const xStride = xLod.chunkSize * xLod.scale;
-    const yStride = yLod.chunkSize * yLod.scale;
-    const zStride = zLod ? zLod.chunkSize * zLod.scale : 1;
+    const xStride = brick.x * xLod.scale;
+    const yStride = brick.y * yLod.scale;
+    const zStride = zLod ? brick.z * zLod.scale : 1;
     const xTran = xLod.translation;
     const yTran = yLod.translation;
     const zTran = zLod?.translation ?? 0;
@@ -590,7 +593,9 @@ export class ChunkStoreView {
     const wScale = wLod.scale;
     const wTran = wLod.translation;
     const wPoint = Math.floor((sliceValue - wTran) / wScale);
-    const chunkDepth = wLod.chunkSize;
+    const chunkDepth = this.store_.layout.brickShape(this.currentLOD)[
+      this.axes_.w
+    ];
 
     const wChunk = Math.max(
       0,
@@ -650,14 +655,12 @@ export class ChunkStoreView {
     const vLod = dimensions[v]!.lods[this.currentLOD];
     const wLod = dimensions[w]?.lods[this.currentLOD];
 
+    const brick = this.store_.layout.brickShape(this.currentLOD);
     const pad = vec3.create();
-    pad[AxisComponent[u]] =
-      uLod.chunkSize * uLod.scale * this.policy_.prefetch.x;
-    pad[AxisComponent[v]] =
-      vLod.chunkSize * vLod.scale * this.policy_.prefetch.y;
+    pad[AxisComponent[u]] = brick[u] * uLod.scale * this.policy_.prefetch.x;
+    pad[AxisComponent[v]] = brick[v] * vLod.scale * this.policy_.prefetch.y;
     if (wLod) {
-      pad[AxisComponent[w]] =
-        wLod.chunkSize * wLod.scale * this.policy_.prefetch.z;
+      pad[AxisComponent[w]] = brick[w] * wLod.scale * this.policy_.prefetch.z;
     }
 
     return new Box3(

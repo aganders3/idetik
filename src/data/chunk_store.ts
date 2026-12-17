@@ -5,18 +5,15 @@ import { Logger } from "../utilities/logger";
 import { ChunkStoreView } from "./chunk_store_view";
 import { ImageSourcePolicy } from "../core/image_source_policy";
 import { Texture } from "../objects/textures/texture";
+import { BrickLayout } from "./brick_layout";
 
 export class ChunkStore {
-  // One map per LOD, keyed by the chunk's index within that LOD's grid.
-  private readonly chunks_: Map<number, Chunk>[] = [];
-  private readonly grids_: { x: number; y: number; z: number }[] = [];
   private readonly chunksT_: number;
-  private readonly chunksC_: number;
   private readonly lowestResLOD_: number;
   private readonly dimensions_: SourceDimensionMap;
   private readonly views_: ChunkStoreView[] = [];
   private hasHadViews_ = false;
-  private readonly resident_ = new Set<Chunk>();
+  private readonly layout_: BrickLayout;
 
   constructor(dimensions: SourceDimensionMap) {
     this.dimensions_ = dimensions;
@@ -24,18 +21,12 @@ export class ChunkStore {
 
     this.validateXYScaleRatios();
     this.chunksT_ = this.getAndValidateTimeDimension().size;
-    this.chunksC_ = this.getAndValidateChannelDimension().size;
+    this.getAndValidateChannelDimension();
+    this.layout_ = BrickLayout.fromSourceChunks(dimensions);
+  }
 
-    for (let lod = 0; lod < this.dimensions_.numLods; ++lod) {
-      const xLod = this.dimensions_.x.lods[lod];
-      const yLod = this.dimensions_.y.lods[lod];
-      const zLod = this.dimensions_.z?.lods[lod];
-      const x = Math.ceil(xLod.size / xLod.chunkSize);
-      const y = Math.ceil(yLod.size / yLod.chunkSize);
-      const z = zLod ? Math.ceil(zLod.size / zLod.chunkSize) : 1;
-      this.grids_.push({ x, y, z });
-      this.chunks_.push(new Map());
-    }
+  public get layout(): BrickLayout {
+    return this.layout_;
   }
 
   public getChunk(
@@ -46,81 +37,19 @@ export class ChunkStore {
     y: number,
     x: number
   ): Chunk {
-    const grid = this.grids_[lod];
-    const key =
-      (((t * this.chunksC_ + c) * grid.z + z) * grid.y + y) * grid.x + x;
-    const chunks = this.chunks_[lod];
-    let chunk = chunks.get(key);
-    if (chunk === undefined) {
-      chunk = this.createChunk(lod, t, c, z, y, x);
-      chunks.set(key, chunk);
-    }
-    return chunk;
-  }
-
-  private createChunk(
-    lod: number,
-    t: number,
-    c: number,
-    z: number,
-    y: number,
-    x: number
-  ): Chunk {
-    const xLod = this.dimensions_.x.lods[lod];
-    const yLod = this.dimensions_.y.lods[lod];
-    const zLod = this.dimensions_.z?.lods[lod];
-    const chunkDepth = zLod?.chunkSize ?? 1;
-    return {
-      state: "unloaded",
-      lod,
-      visible: false,
-      prefetch: false,
-      priority: null,
-      orderKey: null,
-      shape: {
-        x: Math.min(xLod.chunkSize, xLod.size - x * xLod.chunkSize),
-        y: Math.min(yLod.chunkSize, yLod.size - y * yLod.chunkSize),
-        z: Math.min(chunkDepth, (zLod?.size ?? 1) - z * chunkDepth),
-        c: 1,
-      },
-      rowAlignmentBytes: 1,
-      chunkIndex: { x, y, z, c, t },
-      scale: {
-        x: xLod.scale,
-        y: yLod.scale,
-        z: zLod?.scale ?? 1,
-      },
-      offset: {
-        x: xLod.translation + x * xLod.chunkSize * xLod.scale,
-        y: yLod.translation + y * yLod.chunkSize * yLod.scale,
-        z:
-          zLod !== undefined
-            ? zLod.translation + z * chunkDepth * zLod.scale
-            : 0,
-      },
-    };
+    return this.layout_.getBrick(lod, t, c, z, y, x);
   }
 
   public forgetUnusedChunks(onForget: (chunk: Chunk) => void): void {
-    for (const chunks of this.chunks_) {
-      for (const [key, chunk] of chunks) {
-        if (chunk.texture !== undefined || chunk.priority !== null) continue;
-        if (chunk.state === "queued" || chunk.state === "loading") continue;
-        if (this.views_.some((view) => view.chunkViewStates.has(chunk))) {
-          continue;
-        }
-        chunks.delete(key);
-        onForget(chunk);
-      }
-    }
+    this.layout_.forgetUnusedBricks(this.views_, onForget);
   }
 
   public get chunkCount(): number {
-    return this.chunks_.reduce((count, chunks) => count + chunks.size, 0);
+    return this.layout_.brickCount;
   }
 
   public getChunkCounts(lod: number): { x: number; y: number; z: number } {
-    return this.grids_[lod];
+    return this.layout_.gridShape(lod);
   }
 
   public hasChunksAtTime(timeIndex: number): boolean {
@@ -157,19 +86,15 @@ export class ChunkStore {
   }
 
   public get residentChunks(): ReadonlySet<Chunk> {
-    return this.resident_;
+    return this.layout_.residentBricks;
   }
 
   public setChunkTexture(chunk: Chunk, texture: Texture): void {
-    chunk.texture = texture;
-    this.resident_.add(chunk);
+    this.layout_.setBrickTexture(chunk, texture);
   }
 
   public clearChunkTexture(chunk: Chunk): Texture | undefined {
-    const texture = chunk.texture;
-    chunk.texture = undefined;
-    this.resident_.delete(chunk);
-    return texture;
+    return this.layout_.clearBrickTexture(chunk);
   }
 
   public canDispose(): boolean {
@@ -177,20 +102,9 @@ export class ChunkStore {
   }
 
   public updateAndCollectChunkChanges(): Set<Chunk> {
-    const affectedChunks = new Set<Chunk>();
-    for (const view of this.views_) {
-      for (const [chunk, _viewState] of view.chunkViewStates) {
-        affectedChunks.add(chunk);
-      }
-    }
-
-    for (const chunk of affectedChunks) {
-      this.aggregateChunkViewStates(chunk);
-    }
-
+    const affected = this.layout_.aggregateViewStates(this.views_);
     this.removeDisposedViews();
-
-    return affectedChunks;
+    return affected;
   }
 
   private removeDisposedViews(): void {
@@ -198,54 +112,6 @@ export class ChunkStore {
       if (this.views_[i].isDisposed) {
         this.views_.splice(i, 1);
       }
-    }
-  }
-
-  private aggregateChunkViewStates(chunk: Chunk): void {
-    let anyVisible = false;
-    let anyPrefetch = false;
-    let minPriority: number | null = null;
-    let orderKeyForMinPriority: number | null = null;
-
-    for (const view of this.views_) {
-      const viewState = view.chunkViewStates.get(chunk);
-      if (!viewState) continue;
-
-      if (viewState.visible) anyVisible = true;
-      if (viewState.prefetch) anyPrefetch = true;
-
-      if (viewState.priority !== null) {
-        if (minPriority === null || viewState.priority < minPriority) {
-          minPriority = viewState.priority;
-          orderKeyForMinPriority = viewState.orderKey;
-        }
-      }
-
-      if (
-        !viewState.visible &&
-        !viewState.prefetch &&
-        viewState.priority === null
-      ) {
-        view.maybeForgetChunk(chunk);
-      }
-    }
-
-    chunk.visible = anyVisible;
-    chunk.prefetch = anyPrefetch;
-    chunk.priority = minPriority;
-    chunk.orderKey = orderKeyForMinPriority;
-
-    const shouldEnqueueChunk =
-      chunk.priority !== null && chunk.state === "unloaded";
-    if (shouldEnqueueChunk) {
-      chunk.state = "queued";
-      return;
-    }
-
-    const shouldCancelQueuedChunk =
-      chunk.priority === null && chunk.state === "queued";
-    if (shouldCancelQueuedChunk) {
-      chunk.state = "unloaded";
     }
   }
 

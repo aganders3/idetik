@@ -230,12 +230,11 @@ function viewOfWidth(bufferWidthPx: number) {
 }
 
 function makeResident(store: ChunkStore, lod: number) {
-  const layout = store.layoutFor("slice");
-  const count = layout.gridShape(lod);
+  const count = store.getChunkCounts(lod);
   for (let z = 0; z < count.z; ++z) {
     for (let y = 0; y < count.y; ++y) {
       for (let x = 0; x < count.x; ++x) {
-        const chunk = layout.getBrick(lod, 0, 0, z, y, x);
+        const chunk = store.getChunk(lod, 0, 0, z, y, x);
         chunk.state = "loaded";
         store.setChunkTexture(chunk, {} as Texture);
       }

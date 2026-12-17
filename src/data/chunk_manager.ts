@@ -3,7 +3,7 @@ import { SliceAxes } from "../math/axes";
 import { ChunkQueue, comparePriority } from "./chunk_queue";
 import { chunkMemoryStats, clearChunkData } from "./chunk_memory";
 import { ChunkStore } from "./chunk_store";
-import type { ViewKind } from "./brick_layout";
+import { BrickShapeOptions } from "./brick_shape";
 import { computeSourceChunkStats, SourceChunkStats } from "./chunk_stats";
 import { ChunkStoreView } from "./chunk_store_view";
 import { ImageSourcePolicy } from "../core/image_source_policy";
@@ -37,6 +37,7 @@ export class ChunkManager {
   private memoryLimitBytes_: number;
   private oversizedWarned_ = false;
   private readonly maxGpuUploadsPerUpdate_: number;
+  private readonly brickShape_: BrickShapeOptions;
 
   constructor(
     uploadTexture?: (texture: Texture) => void,
@@ -44,8 +45,10 @@ export class ChunkManager {
     getGpuResidentBytes: () => number = () => 0,
     memoryLimitBytes: number = Infinity,
     maxConcurrentRequests: number = DEFAULT_MAX_CONCURRENT_REQUESTS,
-    maxGpuUploadsPerUpdate: number = DEFAULT_MAX_GPU_UPLOADS_PER_UPDATE
+    maxGpuUploadsPerUpdate: number = DEFAULT_MAX_GPU_UPLOADS_PER_UPDATE,
+    brickShape: BrickShapeOptions = {}
   ) {
+    this.brickShape_ = brickShape;
     this.uploadTexture_ = uploadTexture;
     this.disposeTexture_ = disposeTexture;
     this.getGpuResidentBytes_ = getGpuResidentBytes;
@@ -83,18 +86,18 @@ export class ChunkManager {
   public addView(
     source: ChunkSource,
     policy: ImageSourcePolicy,
-    axes?: SliceAxes,
-    kind?: ViewKind
+    axes?: SliceAxes
   ): ChunkStoreView {
     let store = this.stores_.find((s) => s.source === source)?.store;
     if (!store) {
       store = new ChunkStore(
         source.loader.getSourceDimensionMap(),
-        source.loader
+        source.loader,
+        { ...this.brickShape_, ...source.brickShape }
       );
       this.stores_.push({ source, store });
     }
-    return store.addView(policy, axes, kind);
+    return store.addView(policy, axes);
   }
 
   public update() {

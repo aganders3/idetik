@@ -7,7 +7,6 @@ import {
 } from "./chunk";
 import { AxisComponent, SliceAxes, SpatialAxis } from "../math/axes";
 import type { ChunkStore } from "./chunk_store";
-import type { BrickLayout } from "./brick_layout";
 import { ImageSourcePolicy } from "../core/image_source_policy";
 import { ReadonlyVec2, vec2, vec3, mat4 } from "gl-matrix";
 import { Box2 } from "../math/box2";
@@ -29,7 +28,6 @@ const CHUNK_EDGE_TOLERANCE = 1e-6;
 
 export class ChunkStoreView {
   private readonly store_: ChunkStore;
-  private readonly layout_: BrickLayout;
   private policy_: ImageSourcePolicy;
   private policyChanged_ = false;
   private targetLOD_: number = 0;
@@ -50,12 +48,10 @@ export class ChunkStoreView {
 
   constructor(
     store: ChunkStore,
-    layout: BrickLayout,
     policy: ImageSourcePolicy,
     axes: SliceAxes = { u: "x", v: "y", w: "z" }
   ) {
     this.store_ = store;
-    this.layout_ = layout;
     this.policy_ = policy;
     this.axes_ = axes;
 
@@ -85,10 +81,6 @@ export class ChunkStoreView {
 
   public get chunkViewStates(): ReadonlyMap<Chunk, ChunkViewState> {
     return this.chunkViewStates_;
-  }
-
-  public get layout(): BrickLayout {
-    return this.layout_;
   }
 
   public get isDisposed(): boolean {
@@ -153,7 +145,7 @@ export class ChunkStoreView {
     );
 
     const chunks: Chunk[] = [];
-    for (const chunk of this.layout_.residentBricks) {
+    for (const chunk of this.store_.residentChunks) {
       if (chunk.lod < minLOD || chunk.lod > maxLOD) continue;
       if (chunk.chunkIndex.t !== timeIndex) continue;
       if (!channels.has(chunk.chunkIndex.c)) continue;
@@ -505,8 +497,8 @@ export class ChunkStoreView {
     const yLod = dim.y.lods[lod];
     const zLod = dim.z?.lods[lod];
 
-    const brick = this.layout_.brickShape(lod);
-    const { x: xCount, y: yCount, z: zCount } = this.layout_.gridShape(lod);
+    const brick = this.store_.brickShape(lod);
+    const { x: xCount, y: yCount, z: zCount } = this.store_.getChunkCounts(lod);
 
     const xStride = brick.x * xLod.scale;
     const yStride = brick.y * yLod.scale;
@@ -543,7 +535,7 @@ export class ChunkStoreView {
       for (let zi = range.zMin; zi < range.zMax; ++zi) {
         for (let yi = range.yMin; yi < range.yMax; ++yi) {
           for (let xi = range.xMin; xi < range.xMax; ++xi) {
-            callback(this.layout_.getBrick(lod, timeIndex, c, zi, yi, xi));
+            callback(this.store_.getChunk(lod, timeIndex, c, zi, yi, xi));
           }
         }
       }
@@ -556,12 +548,12 @@ export class ChunkStoreView {
     channels: number[],
     callback: (chunk: Chunk) => void
   ): void {
-    const count = this.layout_.gridShape(lod);
+    const count = this.store_.getChunkCounts(lod);
     for (const c of channels) {
       for (let zi = 0; zi < count.z; ++zi) {
         for (let yi = 0; yi < count.y; ++yi) {
           for (let xi = 0; xi < count.x; ++xi) {
-            callback(this.layout_.getBrick(lod, timeIndex, c, zi, yi, xi));
+            callback(this.store_.getChunk(lod, timeIndex, c, zi, yi, xi));
           }
         }
       }
@@ -597,7 +589,7 @@ export class ChunkStoreView {
     const wScale = wLod.scale;
     const wTran = wLod.translation;
     const wPoint = Math.floor((sliceValue - wTran) / wScale);
-    const chunkDepth = this.layout_.brickShape(this.currentLOD)[this.axes_.w];
+    const chunkDepth = this.store_.brickShape(this.currentLOD)[this.axes_.w];
 
     const wChunk = Math.max(
       0,
@@ -657,7 +649,7 @@ export class ChunkStoreView {
     const vLod = dimensions[v]!.lods[this.currentLOD];
     const wLod = dimensions[w]?.lods[this.currentLOD];
 
-    const brick = this.layout_.brickShape(this.currentLOD);
+    const brick = this.store_.brickShape(this.currentLOD);
     const pad = vec3.create();
     pad[AxisComponent[u]] = brick[u] * uLod.scale * this.policy_.prefetch.x;
     pad[AxisComponent[v]] = brick[v] * vLod.scale * this.policy_.prefetch.y;

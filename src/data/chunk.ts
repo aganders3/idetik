@@ -5,6 +5,7 @@ import {
 import { Logger } from "../utilities/logger";
 import { mat4, vec3 } from "gl-matrix";
 import { AxisComponent, SliceAxes } from "../math/axes";
+import type { BrickShapeOptions } from "./brick_shape";
 
 const chunkDataTypes = [
   Int8Array,
@@ -142,6 +143,8 @@ export type SliceCoordinates = {
 
 export type ChunkSource = {
   get loader(): ChunkLoader;
+  // Overrides the application's brick shape for this source.
+  readonly brickShape?: BrickShapeOptions;
 };
 
 export type ChunkLoader = {

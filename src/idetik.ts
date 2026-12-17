@@ -8,6 +8,7 @@ import { Viewport } from "./core/viewport";
 import { PixelSizeObserver } from "./utilities/pixel_size_observer";
 import type { Layer } from "./core/layer";
 import type { Geometry } from "./core/geometry";
+import type { BrickShapeOptions } from "./data/brick_shape";
 
 const DEFAULT_MEMORY_LIMIT_MB = 2048;
 
@@ -58,6 +59,8 @@ export type IdetikProps = {
   maxConcurrentRequests?: number;
   /** Max GPU texture uploads per frame. Defaults to `4`. */
   maxGpuUploadsPerUpdate?: number;
+  /** How source chunks are cut into bricks. Sources can override it. Defaults to the source chunks. */
+  brickShape?: BrickShapeOptions;
   /** Controls how the renderer produces the final image. */
   rendererSettings?: RendererSettings;
 };
@@ -217,7 +220,8 @@ export class Idetik {
       () => this.renderer_.gpuTextureBytes,
       memoryLimitBytes,
       params.maxConcurrentRequests,
-      params.maxGpuUploadsPerUpdate
+      params.maxGpuUploadsPerUpdate,
+      params.brickShape
     );
     this.context_ = {
       chunkManager: this.chunkManager_,

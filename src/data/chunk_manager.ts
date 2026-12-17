@@ -86,7 +86,10 @@ export class ChunkManager {
   ): ChunkStoreView {
     let store = this.stores_.find((s) => s.source === source)?.store;
     if (!store) {
-      store = new ChunkStore(source.loader.getSourceDimensionMap());
+      store = new ChunkStore(
+        source.loader.getSourceDimensionMap(),
+        source.loader
+      );
       this.stores_.push({ source, store });
     }
     return store.addView(policy, axes);
@@ -188,7 +191,7 @@ export class ChunkManager {
       committedBytes += bytes;
       if (this.queue_.has(chunk)) continue;
       this.queue_.enqueue(chunk, async (signal) => {
-        await source.loader.loadChunkData(chunk, signal);
+        await store.loadBrick(chunk, signal);
         if (!signal.aborted) this.awaitingUpload_.set(chunk, store);
       });
     }

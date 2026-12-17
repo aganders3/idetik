@@ -1,4 +1,4 @@
-import { Chunk, SourceDimensionMap } from "./chunk";
+import { Chunk, ChunkLoader, SourceDimensionMap } from "./chunk";
 import { SliceAxes } from "../math/axes";
 import { almostEqual } from "../utilities/almost_equal";
 import { Logger } from "../utilities/logger";
@@ -6,6 +6,12 @@ import { ChunkStoreView } from "./chunk_store_view";
 import { ImageSourcePolicy } from "../core/image_source_policy";
 import { Texture } from "../objects/textures/texture";
 import { BrickLayout } from "./brick_layout";
+import { ChunkCache, ChunkKey } from "./chunk_cache";
+import { setChunkData } from "./chunk_memory";
+
+// Decoded chunks are only reused when bricks differ from chunks. While every
+// layout is the identity, the cache just merges in-flight requests.
+const IDENTITY_CHUNK_CACHE_BYTES = 0;
 
 export class ChunkStore {
   private readonly chunksT_: number;
@@ -14,8 +20,9 @@ export class ChunkStore {
   private readonly views_: ChunkStoreView[] = [];
   private hasHadViews_ = false;
   private readonly layout_: BrickLayout;
+  private readonly cache_?: ChunkCache;
 
-  constructor(dimensions: SourceDimensionMap) {
+  constructor(dimensions: SourceDimensionMap, loader?: ChunkLoader) {
     this.dimensions_ = dimensions;
     this.lowestResLOD_ = this.dimensions_.numLods - 1;
 
@@ -23,6 +30,88 @@ export class ChunkStore {
     this.chunksT_ = this.getAndValidateTimeDimension().size;
     this.getAndValidateChannelDimension();
     this.layout_ = BrickLayout.fromSourceChunks(dimensions);
+    if (loader) {
+      this.cache_ = new ChunkCache(
+        loader,
+        dimensions,
+        IDENTITY_CHUNK_CACHE_BYTES
+      );
+    }
+  }
+
+  public get chunkCache(): ChunkCache | undefined {
+    return this.cache_;
+  }
+
+  // Fills `brick.data` from the source chunks it overlaps. A brick that is
+  // exactly one chunk takes the decoded buffer without a copy.
+  public async loadBrick(brick: Chunk, signal: AbortSignal): Promise<void> {
+    const cache = this.cache_;
+    if (!cache) throw new Error("ChunkStore has no loader");
+    const { lod } = brick;
+    const { t, c } = brick.chunkIndex;
+    const cs = cache.chunkShape(lod);
+    const bs = this.layout_.brickShape(lod);
+    const o = {
+      x: brick.chunkIndex.x * bs.x,
+      y: brick.chunkIndex.y * bs.y,
+      z: brick.chunkIndex.z * bs.z,
+    };
+    const e = brick.shape;
+
+    const keys: ChunkKey[] = [];
+    for (let z = Math.floor(o.z / cs.z); z < Math.ceil((o.z + e.z) / cs.z); ++z)
+      for (
+        let y = Math.floor(o.y / cs.y);
+        y < Math.ceil((o.y + e.y) / cs.y);
+        ++y
+      )
+        for (
+          let x = Math.floor(o.x / cs.x);
+          x < Math.ceil((o.x + e.x) / cs.x);
+          ++x
+        )
+          keys.push({ lod, t, c, z, y, x });
+    const chunks = await Promise.all(keys.map((k) => cache.get(k, signal)));
+    if (signal.aborted) return;
+
+    const first = chunks[0];
+    if (
+      chunks.length === 1 &&
+      keys[0].x * cs.x === o.x &&
+      keys[0].y * cs.y === o.y &&
+      keys[0].z * cs.z === o.z &&
+      first.shape.x === e.x &&
+      first.shape.y === e.y &&
+      first.shape.z === e.z
+    ) {
+      setChunkData(brick, first.data);
+      return;
+    }
+
+    const Ctor = first.data.constructor as new (n: number) => typeof first.data;
+    const out = new Ctor(e.x * e.y * e.z);
+    for (let i = 0; i < keys.length; ++i) {
+      const k = keys[i];
+      const src = chunks[i];
+      const co = { x: k.x * cs.x, y: k.y * cs.y, z: k.z * cs.z };
+      const x0 = Math.max(o.x, co.x);
+      const x1 = Math.min(o.x + e.x, co.x + src.shape.x);
+      const y0 = Math.max(o.y, co.y);
+      const y1 = Math.min(o.y + e.y, co.y + src.shape.y);
+      const z0 = Math.max(o.z, co.z);
+      const z1 = Math.min(o.z + e.z, co.z + src.shape.z);
+      const w = x1 - x0;
+      for (let z = z0; z < z1; ++z) {
+        for (let y = y0; y < y1; ++y) {
+          const s =
+            ((z - co.z) * src.shape.y + (y - co.y)) * src.shape.x + (x0 - co.x);
+          const d = ((z - o.z) * e.y + (y - o.y)) * e.x + (x0 - o.x);
+          out.set(src.data.subarray(s, s + w), d);
+        }
+      }
+    }
+    setChunkData(brick, out);
   }
 
   public get layout(): BrickLayout {

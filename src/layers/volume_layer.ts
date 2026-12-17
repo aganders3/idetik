@@ -228,7 +228,9 @@ export class VolumeLayer extends Layer implements ChannelsEnabled {
   protected attach(context: IdetikContext) {
     this.chunkStoreView_ = context.chunkManager.addView(
       this.source_,
-      this.policy_
+      this.policy_,
+      undefined,
+      "volume"
     );
 
     validateChannelPropsCount(

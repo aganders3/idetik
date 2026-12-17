@@ -4,6 +4,23 @@ import { Texture } from "../objects/textures/texture";
 
 export type SpatialExtent = { x: number; y: number; z: number };
 
+export type ViewKind = "slice" | "volume";
+export type LayoutKey = "source" | "cube";
+
+// Prototype knobs, settable from the benchmark page.
+export const brickConfig = {
+  // Edge of a cube brick in voxels.
+  cube: 64,
+  // A source chunk axis shorter than this makes a volume view use cubes.
+  thinChunk: 16,
+};
+
+const owners = new WeakMap<Chunk, BrickLayout>();
+
+export function layoutOf(brick: Chunk): BrickLayout | undefined {
+  return owners.get(brick);
+}
+
 // One brick grid over a source: the brick shape at every LOD and the
 // residency of the bricks in it. Views of the same kind share a layout.
 export class BrickLayout {
@@ -14,8 +31,14 @@ export class BrickLayout {
   private readonly dimensions_: SourceDimensionMap;
   private readonly channelCount_: number;
   private readonly resident_ = new Set<Chunk>();
+  public readonly key: LayoutKey;
 
-  constructor(dimensions: SourceDimensionMap, brickShapes: SpatialExtent[]) {
+  constructor(
+    key: LayoutKey,
+    dimensions: SourceDimensionMap,
+    brickShapes: SpatialExtent[]
+  ) {
+    this.key = key;
     this.dimensions_ = dimensions;
     this.brickShapes_ = brickShapes;
     this.channelCount_ = dimensions.c?.lods[0].size ?? 1;
@@ -42,7 +65,25 @@ export class BrickLayout {
         z: dimensions.z?.lods[lod].chunkSize ?? 1,
       });
     }
-    return new BrickLayout(dimensions, shapes);
+    return new BrickLayout("source", dimensions, shapes);
+  }
+
+  // Roughly cubic bricks, independent of the source chunks.
+  public static cubes(dimensions: SourceDimensionMap): BrickLayout {
+    const edge = brickConfig.cube;
+    const shapes: SpatialExtent[] = [];
+    for (let lod = 0; lod < dimensions.numLods; ++lod) {
+      shapes.push({
+        x: Math.min(edge, dimensions.x.lods[lod].size),
+        y: Math.min(edge, dimensions.y.lods[lod].size),
+        z: Math.min(edge, dimensions.z?.lods[lod].size ?? 1),
+      });
+    }
+    return new BrickLayout("cube", dimensions, shapes);
+  }
+
+  public get isSourceChunks(): boolean {
+    return this.key === "source";
   }
 
   public brickShape(lod: number): Readonly<SpatialExtent> {
@@ -77,6 +118,7 @@ export class BrickLayout {
     if (brick === undefined) {
       brick = this.createBrick(lod, t, c, z, y, x);
       bricks.set(key, brick);
+      owners.set(brick, this);
     }
     return brick;
   }

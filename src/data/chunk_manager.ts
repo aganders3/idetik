@@ -3,6 +3,7 @@ import { SliceAxes } from "../math/axes";
 import { ChunkQueue, comparePriority } from "./chunk_queue";
 import { chunkMemoryStats, clearChunkData } from "./chunk_memory";
 import { ChunkStore } from "./chunk_store";
+import type { ViewKind } from "./brick_layout";
 import { computeSourceChunkStats, SourceChunkStats } from "./chunk_stats";
 import { ChunkStoreView } from "./chunk_store_view";
 import { ImageSourcePolicy } from "../core/image_source_policy";
@@ -82,7 +83,8 @@ export class ChunkManager {
   public addView(
     source: ChunkSource,
     policy: ImageSourcePolicy,
-    axes?: SliceAxes
+    axes?: SliceAxes,
+    kind?: ViewKind
   ): ChunkStoreView {
     let store = this.stores_.find((s) => s.source === source)?.store;
     if (!store) {
@@ -92,7 +94,7 @@ export class ChunkManager {
       );
       this.stores_.push({ source, store });
     }
-    return store.addView(policy, axes);
+    return store.addView(policy, axes, kind);
   }
 
   public update() {

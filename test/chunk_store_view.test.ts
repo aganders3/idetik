@@ -5,10 +5,12 @@ import { Texture } from "@/objects/textures/texture";
 import { Box2 } from "@/math/box2";
 import { vec2 } from "gl-matrix";
 import {
+  createExplorationPolicy,
   createNoPrefetchPolicy,
   createPlaybackPolicy,
 } from "@/core/image_source_policy";
 import { OrthographicCamera } from "@/objects/cameras/orthographic_camera";
+import { PerspectiveCamera } from "@/objects/cameras/perspective_camera";
 import { Viewport } from "@/core/viewport";
 import { createTestViewport } from "./helpers";
 
@@ -182,6 +184,44 @@ describe("ChunkStoreView slice chunk range", () => {
   });
 });
 
+describe("ChunkStoreView mixed-LOD volume", () => {
+  function markedVoxels(store: ChunkStore) {
+    const view = store.views[0];
+    let voxels = 0;
+    const lods = new Set<number>();
+    for (const [chunk, state] of view.chunkViewStates) {
+      if (!state.visible) continue;
+      const shape = store.chunkShape(chunk.lod);
+      voxels += shape.x * shape.y * shape.z;
+      lods.add(chunk.lod);
+    }
+    return { voxels, lods };
+  }
+
+  function update(budgetVoxels: number) {
+    const lod = { min: 0, max: 2 };
+    const store = new ChunkStore(createCubePyramidDimensions());
+    const view = store.addView(createExplorationPolicy({ lod }));
+    const camera = new PerspectiveCamera({ position: [128, 128, 400] });
+    view.updateChunksForVolumeLod({ t: 0 }, camera, 4096, budgetVoxels);
+    return { store, view };
+  }
+
+  test("raises the bias until the chunks fit the budget", () => {
+    const budget = 64 ** 3;
+    const { store, view } = update(budget);
+    const { voxels } = markedVoxels(store);
+    expect(voxels).toBeLessThanOrEqual(budget);
+    expect(view.volumeLod!.bias).toBeGreaterThan(0.5);
+  });
+
+  test("keeps the policy bias and mixes LODs when the budget allows", () => {
+    const { store, view } = update(Infinity);
+    expect(view.volumeLod!.bias).toBe(0.5);
+    expect(markedVoxels(store).lods.size).toBeGreaterThan(1);
+  });
+});
+
 describe("ChunkStore chunk lifetime", () => {
   // LOD 0 at one screen pixel per voxel, over a 128-unit corner of the plane
   const cornerView = (min: number) => ({
@@ -240,6 +280,21 @@ function makeResident(store: ChunkStore, lod: number) {
       }
     }
   }
+}
+
+function createCubePyramidDimensions(): SourceDimensionMap {
+  const lods = [256, 128, 64].map((size, lod) => ({
+    size,
+    scale: 2 ** lod,
+    chunkSize: 32,
+    translation: 0,
+  }));
+  return {
+    x: { name: "x", index: 0, lods },
+    y: { name: "y", index: 1, lods },
+    z: { name: "z", index: 2, lods },
+    numLods: 3,
+  };
 }
 
 function createPyramidDimensions(): SourceDimensionMap {

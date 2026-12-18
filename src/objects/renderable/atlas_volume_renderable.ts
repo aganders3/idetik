@@ -31,28 +31,34 @@ export type AtlasVolumeLevel = {
  */
 export type AtlasVolumeMode = "composite" | "mip";
 
-type SlotTable = {
-  level: AtlasVolumeLevel;
-  data: Uint32Array;
-  texture: Texture3D;
+/** Where each LOD is wanted, by depth along the view (see `VolumeLodState`). */
+export type AtlasVolumeLodField = {
+  /** `clipW` where each level starts being wanted, finest first. */
+  starts: readonly number[];
+  eye: readonly number[];
+  dir: readonly number[];
 };
 
 const MAX_CHANNELS = 8;
 const MAX_PAGES = 8;
+export const MAX_LEVELS = 8;
 
 /**
  * One box covering a whole volume, ray marched in a single pass across
- * chunks resident in a chunk atlas. A table texture per LOD maps each chunk
- * and channel to its atlas slot; where a chunk is missing the ray samples a
- * coarser fallback LOD instead. Up to 8 visible channels and 8 atlas pages.
+ * chunks resident in a chunk atlas. A table texture maps each chunk of each
+ * LOD and channel to its atlas slot. Each sample wants the LOD its depth
+ * calls for and falls back to coarser LODs where that chunk is missing. Up to
+ * 8 visible channels, 8 atlas pages and 8 LODs.
  *
  * @group Renderables
  */
 export class AtlasVolumeRenderable extends RenderableObject {
   private channels_: ChannelProps[] = [];
   private pages_: Texture[] = [];
-  private volume_?: SlotTable;
-  private fallback_?: SlotTable;
+  private levels_: AtlasVolumeLevel[] = [];
+  private levelZ_: number[] = [];
+  private lod_?: AtlasVolumeLodField;
+  private table_?: { data: Uint32Array; texture: Texture3D };
   private readonly colorMaps_: number[] = new Array(MAX_CHANNELS * 48 * 3).fill(
     0
   );
@@ -72,34 +78,32 @@ export class AtlasVolumeRenderable extends RenderableObject {
 
   /** Textures this renderable created, for disposal. */
   public get ownedTextures(): Texture[] {
-    return [this.volume_?.texture, this.fallback_?.texture].filter(
-      (texture): texture is Texture3D => texture !== undefined
-    );
+    return this.table_ ? [this.table_.texture] : [];
   }
 
   /**
-   * Points the slot tables at the atlas slots of `chunks`. Chunks of other
-   * LODs or without a slot are ignored.
+   * Points the slot table at the atlas slots of `chunks`. `levels` are the
+   * LODs drawn, finest first; the ray marches in voxels of the first and the
+   * last is the fallback. Chunks of other LODs or without a slot are ignored.
    */
   public setChunks(
     chunks: readonly Chunk[],
-    volume: AtlasVolumeLevel,
-    fallback?: AtlasVolumeLevel
+    levels: AtlasVolumeLevel[],
+    lod: AtlasVolumeLodField
   ): void {
-    this.volume_ = this.tableFor(this.volume_, volume);
-    this.fallback_ = fallback && this.tableFor(this.fallback_, fallback);
+    if (levels.length > MAX_LEVELS) {
+      throw new Error(`AtlasVolumeRenderable draws at most ${MAX_LEVELS} LODs`);
+    }
+    this.levels_ = levels;
+    this.lod_ = lod;
+    const table = this.tableFor(levels);
 
     this.pages_ = [];
+    const levelOf = new Map(levels.map((level, i) => [level.lod, i]));
     for (const chunk of chunks) {
       const slot = chunk.atlasSlot;
-      if (!slot || !chunk.texture) continue;
-      const table: SlotTable | undefined =
-        chunk.lod === volume.lod
-          ? this.volume_
-          : chunk.lod === fallback?.lod
-            ? this.fallback_
-            : undefined;
-      if (!table) continue;
+      const level = levelOf.get(chunk.lod);
+      if (!slot || !chunk.texture || level === undefined) continue;
 
       let page = this.pages_.indexOf(chunk.texture);
       if (page === -1) {
@@ -117,9 +121,11 @@ export class AtlasVolumeRenderable extends RenderableObject {
         this.pages_.push(chunk.texture);
       }
 
-      const grid: SpatialShape = table.level.grid;
+      const { grid } = levels[level];
       const { x, y, z, c } = chunk.chunkIndex;
-      const i = 4 * (((c * grid.z + z) * grid.y + y) * grid.x + x);
+      const texture = table.texture;
+      const layer = this.levelZ_[level] + c * grid.z + z;
+      const i = 4 * ((layer * texture.height + y) * texture.width + x);
       table.data[i] = slot.origin.x;
       table.data[i + 1] = slot.origin.y;
       table.data[i + 2] = slot.origin.z;
@@ -128,14 +134,8 @@ export class AtlasVolumeRenderable extends RenderableObject {
 
     this.clearTextures();
     this.pages_.forEach((page, i) => this.setTexture(i, page));
-    this.setTexture(this.pages_.length, this.volume_.texture);
-    this.setTexture(
-      this.pages_.length + 1,
-      (this.fallback_ ?? this.volume_).texture
-    );
-    for (const table of [this.volume_, this.fallback_]) {
-      if (table) table.texture.data = table.data;
-    }
+    this.setTexture(this.pages_.length, table.texture);
+    table.texture.data = table.data;
 
     this.updateProgram();
   }
@@ -156,28 +156,35 @@ export class AtlasVolumeRenderable extends RenderableObject {
     this.programName = this.mode_ === "mip" ? `${shader}Mip` : shader;
   }
 
-  // Reuses the table when the grid is unchanged, clearing it.
-  private tableFor(
-    table: SlotTable | undefined,
-    level: AtlasVolumeLevel
-  ): SlotTable {
-    const { x, y, z } = level.grid;
-    const depth = z * level.channelCount;
-    const texture = table?.texture;
+  // Every level's grid stacked in z, channels within a level. Reused, and
+  // cleared, while the size is unchanged.
+  private tableFor(levels: AtlasVolumeLevel[]) {
+    let width = 1;
+    let height = 1;
+    let depth = 0;
+    this.levelZ_ = levels.map((level) => {
+      width = Math.max(width, level.grid.x);
+      height = Math.max(height, level.grid.y);
+      const z = depth;
+      depth += level.grid.z * level.channelCount;
+      return z;
+    });
+    const texture = this.table_?.texture;
     if (
-      texture &&
-      texture.width === x &&
-      texture.height === y &&
+      this.table_ &&
+      texture?.width === width &&
+      texture.height === height &&
       texture.depth === depth
     ) {
-      table.data.fill(0);
-      return { ...table, level };
+      this.table_.data.fill(0);
+      return this.table_;
     }
     this.markStaleTexture(texture);
-    const data = new Uint32Array(4 * x * y * depth);
-    const newTexture = new Texture3D(data, x, y, depth);
+    const data = new Uint32Array(4 * width * height * depth);
+    const newTexture = new Texture3D(data, width, height, depth);
     newTexture.dataFormat = "rgba";
-    return { level, data, texture: newTexture };
+    this.table_ = { data, texture: newTexture };
+    return this.table_;
   }
 
   public setChannelProps(channels: ChannelProps[]) {
@@ -185,8 +192,8 @@ export class AtlasVolumeRenderable extends RenderableObject {
   }
 
   public override getUniforms(): Record<string, unknown> {
-    const volume = this.volume_;
-    if (!volume) return {};
+    const volume = this.levels_[0];
+    if (!volume || !this.lod_) return {};
 
     const channel: number[] = [];
     const colors: number[] = [];
@@ -196,7 +203,7 @@ export class AtlasVolumeRenderable extends RenderableObject {
     const channelOpacity: number[] = [];
     const channelEmission: number[] = [];
     const texture = this.pages_[0] ?? null;
-    const count = Math.max(this.channels_.length, volume.level.channelCount);
+    const count = Math.max(this.channels_.length, volume.channelCount);
     for (let c = 0; c < count && channel.length < MAX_CHANNELS; c++) {
       const props = validateChannel(texture, this.channels_[c] ?? {});
       if (!props.visible) continue;
@@ -222,7 +229,6 @@ export class AtlasVolumeRenderable extends RenderableObject {
     const n = Math.max(k, 1);
     const pad = (values: number[], fill: number, width = 1) =>
       values.length > 0 ? values : new Array(width).fill(fill);
-    const vec = (s: SpatialShape) => [s.x, s.y, s.z];
     const uniforms: Record<string, unknown> = {
       u_channelCount: k,
       "u_channel[0]": pad(channel, 0),
@@ -235,30 +241,48 @@ export class AtlasVolumeRenderable extends RenderableObject {
       "u_valueScale[0]": pad(valueScale, 1),
       "u_channelOpacity[0]": pad(channelOpacity, 1),
       "u_channelEmission[0]": pad(channelEmission, 1),
-      u_voxelScale: vec(volume.level.scale),
-      u_volumeSize: vec(volume.level.size),
-      u_chunkShape: vec(volume.level.chunkShape),
-      u_grid: vec(volume.level.grid),
+      ...this.levelUniforms(volume),
       u_slots: this.pages_.length,
-      u_fallbackSlots: this.pages_.length + 1,
-      u_hasFallback: Number(this.fallback_ !== undefined),
     };
     this.pages_.forEach((_, i) => {
       uniforms[`u_page${i}`] = i;
     });
-
-    const fallback = this.fallback_?.level ?? volume.level;
-    const v = volume.level;
-    uniforms.u_fallbackSize = vec(fallback.size);
-    uniforms.u_fallbackChunkShape = vec(fallback.chunkShape);
-    uniforms.u_fallbackGrid = vec(fallback.grid);
-    uniforms.u_fallbackScale = (["x", "y", "z"] as const).map(
-      (a) => v.scale[a] / fallback.scale[a]
-    );
-    uniforms.u_fallbackOffset = (["x", "y", "z"] as const).map(
-      (a) => (v.translation[a] - fallback.translation[a]) / fallback.scale[a]
-    );
     return uniforms;
+  }
+
+  // Each level relative to the volume's: voxel scale and offset from volume
+  // voxels, its size, chunk grid, table layer and starting depth. Depth is
+  // affine in volume voxels: clipW = dot(grad, p) + w0.
+  private levelUniforms(volume: AtlasVolumeLevel) {
+    const lod = this.lod_!;
+    const axes = ["x", "y", "z"] as const;
+    const flat = (
+      f: (level: AtlasVolumeLevel, a: (typeof axes)[number]) => number
+    ) => this.levels_.flatMap((level) => axes.map((a) => f(level, a)));
+    const finite = (w: number) => Math.max(-1e30, Math.min(1e30, w));
+    return {
+      u_levelCount: this.levels_.length,
+      u_lodMin: volume.lod,
+      u_voxelScale: axes.map((a) => volume.scale[a]),
+      u_volumeSize: axes.map((a) => volume.size[a]),
+      "u_levelScale[0]": flat((l, a) => volume.scale[a] / l.scale[a]),
+      "u_levelOffset[0]": flat(
+        (l, a) => (volume.translation[a] - l.translation[a]) / l.scale[a]
+      ),
+      "u_levelSize[0]": flat((l, a) => l.size[a]),
+      "u_levelChunkShape[0]": flat((l, a) => l.chunkShape[a]),
+      "u_levelGrid[0]": flat((l, a) => l.grid[a]),
+      "u_levelZ[0]": this.levelZ_,
+      "u_levelStart[0]": this.levels_.map((_, i) => finite(lod.starts[i])),
+      "u_levelStep[0]": this.levels_.map((l) =>
+        Math.min(...axes.map((a) => l.scale[a] / volume.scale[a]))
+      ),
+      u_clipWGrad: axes.map((a, i) => lod.dir[i] * volume.scale[a]),
+      u_clipW0: axes.reduce(
+        (w, a, i) => w + lod.dir[i] * (volume.translation[a] - lod.eye[i]),
+        0
+      ),
+    };
   }
 }
 

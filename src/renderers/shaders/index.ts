@@ -10,6 +10,7 @@ import pointsVertexShader from "./points_vert.glsl";
 import projectedLineFragmentShader from "./projected_line_frag.glsl";
 import projectedLineVertexShader from "./projected_line_vert.glsl";
 import scalarImageFragmentShader from "./scalar_image_frag.glsl";
+import atlasVolumeFragmentShader from "./atlas_volume_frag.glsl";
 import volumeFragmentShader from "./volume_frag.glsl";
 import volumeVertexShader from "./volume_vert.glsl";
 import wireframeFragmentShader from "./wireframe_frag.glsl";
@@ -30,6 +31,9 @@ export type Shader =
   | "intVolumeAtlas"
   | "uintVolumeAtlas"
   | "floatVolumeAtlas"
+  | "intAtlasVolume"
+  | "uintAtlasVolume"
+  | "floatAtlasVolume"
   | "wireframe"
   | "meshDepth"
   | "pointsDepth"
@@ -116,6 +120,20 @@ export const shaderCode: Record<Shader, ShaderCode> = {
       ["TEXTURE_DATA_TYPE_UINT", "1"],
       ["ATLAS", "1"],
     ]),
+  },
+  floatAtlasVolume: {
+    vertex: volumeVertexShader,
+    fragment: atlasVolumeFragmentShader,
+  },
+  intAtlasVolume: {
+    vertex: volumeVertexShader,
+    fragment: atlasVolumeFragmentShader,
+    fragmentDefines: new Map([["TEXTURE_DATA_TYPE_INT", "1"]]),
+  },
+  uintAtlasVolume: {
+    vertex: volumeVertexShader,
+    fragment: atlasVolumeFragmentShader,
+    fragmentDefines: new Map([["TEXTURE_DATA_TYPE_UINT", "1"]]),
   },
   meshDepth: {
     vertex: depthVertexShader,

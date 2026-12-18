@@ -6,25 +6,39 @@ precision highp float;
 
 layout (location = 0) out vec4 fragColor;
 
-// This shader could be optimised by creating four separate shader variants
+#ifdef ATLAS
+#define MAX_CHANNELS 8
+#else
+#define MAX_CHANNELS 4
+#endif
+
+// With an atlas every channel is a slot of one texture; otherwise each
+// channel has its own texture.
 #if defined TEXTURE_DATA_TYPE_INT
 precision mediump isampler3D;
-uniform isampler3D u_channel0Sampler;
-uniform isampler3D u_channel1Sampler;
-uniform isampler3D u_channel2Sampler;
-uniform isampler3D u_channel3Sampler;
+#define SAMPLER isampler3D
 #elif defined TEXTURE_DATA_TYPE_UINT
 precision mediump usampler3D;
-uniform usampler3D u_channel0Sampler;
-uniform usampler3D u_channel1Sampler;
-uniform usampler3D u_channel2Sampler;
-uniform usampler3D u_channel3Sampler;
+#define SAMPLER usampler3D
 #else
 precision mediump sampler3D;
-uniform sampler3D u_channel0Sampler;
-uniform sampler3D u_channel1Sampler;
-uniform sampler3D u_channel2Sampler;
-uniform sampler3D u_channel3Sampler;
+#define SAMPLER sampler3D
+#endif
+
+#ifdef ATLAS
+// Atlas pages holding this chunk's channels; each channel names its page.
+uniform SAMPLER u_atlas0;
+uniform SAMPLER u_atlas1;
+uniform SAMPLER u_atlas2;
+uniform SAMPLER u_atlas3;
+uniform float u_slotPage[MAX_CHANNELS];
+uniform vec3 u_slotOrigin[MAX_CHANNELS];
+uniform vec3 u_chunkSize;
+#else
+uniform SAMPLER u_channel0Sampler;
+uniform SAMPLER u_channel1Sampler;
+uniform SAMPLER u_channel2Sampler;
+uniform SAMPLER u_channel3Sampler;
 #endif
 
 uniform vec3 u_voxelScale;
@@ -41,15 +55,15 @@ uniform float u_relativeStepSize;
 uniform float u_opacityMultiplier;
 uniform float u_earlyTerminationAlpha;
 
-// Multi-channel support (max 4 channels, could support more with arrays if needed)
-uniform vec4 u_visible;
-uniform vec4 u_valueOffset;
-uniform vec4 u_valueScale;
-uniform vec4 u_channelOpacity;
-uniform vec4 u_channelEmission;
-uniform vec3 u_color[4];
-uniform vec4 u_hasColorMap;
-uniform vec3 u_colorMap[4 * 48];
+// The visible channels, packed from index 0.
+uniform int u_channelCount;
+uniform float u_valueOffset[MAX_CHANNELS];
+uniform float u_valueScale[MAX_CHANNELS];
+uniform float u_channelOpacity[MAX_CHANNELS];
+uniform float u_channelEmission[MAX_CHANNELS];
+uniform vec3 u_color[MAX_CHANNELS];
+uniform float u_hasColorMap[MAX_CHANNELS];
+uniform vec3 u_colorMap[MAX_CHANNELS * 48];
 
 // Optionally terminate rays at some predetermined scene depth
 uniform bool u_hasSceneDepth;
@@ -78,24 +92,35 @@ vec2 findBoxIntersectionsAlongRay(vec3 rayOrigin, vec3 rayDir, vec3 boxMin, vec3
     return vec2(tEnter, tExit);
 }
 
-// Returns channels in .xyzw (missing channels are 0)
-vec4 sampleChannels(vec3 uvw) {
-  vec4 c = vec4(0.0);
-
-  if (bool(u_visible.x)) c.x = float(texture(u_channel0Sampler, uvw).r);
-  if (bool(u_visible.y)) c.y = float(texture(u_channel1Sampler, uvw).r);
-  if (bool(u_visible.z)) c.z = float(texture(u_channel2Sampler, uvw).r);
-  if (bool(u_visible.w)) c.w = float(texture(u_channel3Sampler, uvw).r);
-
-  return (c + u_valueOffset) * u_valueScale;
+// Normalized value of channel `ch` at `uvw` in the chunk.
+float sampleChannel(int ch, vec3 uvw) {
+#ifdef ATLAS
+    // Nearest sampling, clamped to the slot like clamp-to-edge.
+    ivec3 size = ivec3(u_chunkSize);
+    ivec3 texel = ivec3(u_slotOrigin[ch])
+        + clamp(ivec3(uvw * u_chunkSize), ivec3(0), size - 1);
+    int page = int(u_slotPage[ch]);
+    float value;
+    if (page == 0) value = float(texelFetch(u_atlas0, texel, 0).r);
+    else if (page == 1) value = float(texelFetch(u_atlas1, texel, 0).r);
+    else if (page == 2) value = float(texelFetch(u_atlas2, texel, 0).r);
+    else value = float(texelFetch(u_atlas3, texel, 0).r);
+#else
+    float value = 0.0;
+    if (ch == 0) value = float(texture(u_channel0Sampler, uvw).r);
+    else if (ch == 1) value = float(texture(u_channel1Sampler, uvw).r);
+    else if (ch == 2) value = float(texture(u_channel2Sampler, uvw).r);
+    else value = float(texture(u_channel3Sampler, uvw).r);
+#endif
+    return (value + u_valueOffset[ch]) * u_valueScale[ch];
 }
 
 vec3 getTextureSize() {
-    if (bool(u_visible.x)) return vec3(textureSize(u_channel0Sampler, 0));
-    else if (bool(u_visible.y)) return vec3(textureSize(u_channel1Sampler, 0));
-    else if (bool(u_visible.z)) return vec3(textureSize(u_channel2Sampler, 0));
-    else if (bool(u_visible.w)) return vec3(textureSize(u_channel3Sampler, 0));
-    return vec3(1.0); // Ideally at least one channel should be visible
+#ifdef ATLAS
+    return u_chunkSize;
+#else
+    return vec3(textureSize(u_channel0Sampler, 0));
+#endif
 }
 
 void main() {
@@ -151,8 +176,8 @@ void main() {
     vec3 position = entryPoint;
     vec4 accumulatedColor = vec4(0.0);
 
-    vec3 linearColors[4];
-    for (int ch = 0; ch < 4; ch++) {
+    vec3 linearColors[MAX_CHANNELS];
+    for (int ch = 0; ch < u_channelCount; ch++) {
         linearColors[ch] = srgbToLinear(u_color[ch]);
     }
 
@@ -160,14 +185,14 @@ void main() {
     float sampleAlpha, blendedSampleAlpha;
     for (int i = 0; i < numSamples && accumulatedColor.a < u_earlyTerminationAlpha; i++) {
 
-        vec4 sampleValues = sampleChannels(position);
         // Combine color per channel
-        for (int ch = 0; ch < 4; ch++) {
-            if (!bool(u_visible[ch]) || sampleValues[ch] == 0.0) continue;
+        for (int ch = 0; ch < u_channelCount; ch++) {
+            float value = sampleChannel(ch, position);
+            if (value == 0.0) continue;
             sampleColor = linearColors[ch];
 
-            if (bool(u_hasColorMap[ch])) {
-                float x = clamp(sampleValues[ch], 0.0, 1.0) * 47.0;
+            if (u_hasColorMap[ch] > 0.5) {
+                float x = clamp(value, 0.0, 1.0) * 47.0;
                 int i = min(int(x), 46);
                 sampleColor = mix(
                     srgbToLinear(u_colorMap[ch * 48 + i]),
@@ -176,7 +201,7 @@ void main() {
                 );
             }
 
-            sampleAlpha = clamp(sampleValues[ch] * intensityScale * u_channelOpacity[ch], 0.0, 1.0);
+            sampleAlpha = clamp(value * intensityScale * u_channelOpacity[ch], 0.0, 1.0);
             blendedSampleAlpha = (1.0 - accumulatedColor.a) * sampleAlpha;
 
             // Front-to-back compositing

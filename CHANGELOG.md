@@ -10,6 +10,7 @@ While the project is pre-1.0, breaking changes bump the minor version.
 
 ### Added
 
+- Experimental `chunkAtlas` option: each source's chunks live in slots of a few large textures (pages of at most 512 MB) per level of detail instead of one texture per chunk. Volumes then draw up to 8 channels in one pass.
 - `chunking` option and `ChunkSource.chunking` override (`ChunkingOptions` with `minEdge` and `maxEdge`): shape Idetik chunks by merging small source chunks or splitting large ones. Chunks are assembled on the GPU from boxes of cached source chunks without CPU copies. Defaults to the source chunks.
 - `chunkCacheMB` option (default `512`): CPU memory for decoded source chunks, shared by all sources. Chunks evicted from the GPU, or shown again after their layer is removed, reload without fetching or decoding.
 - `MemoryStats.chunkCacheBytes` and `MemoryStats.chunkCacheCount`.

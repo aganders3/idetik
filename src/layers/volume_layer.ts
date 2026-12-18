@@ -86,8 +86,11 @@ export class VolumeLayer extends Layer implements ChannelsEnabled {
   private readonly source_: ChunkSource;
   private readonly sliceCoords_: SliceCoordinates;
   private readonly currentVolumes_: Map<string, VolumeRenderable> = new Map();
-  private renderedChunks_: { chunk: Chunk; texture: Texture | undefined }[] =
-    [];
+  private renderedChunks_: {
+    chunk: Chunk;
+    texture: Texture | undefined;
+    atlasSlot: Chunk["atlasSlot"];
+  }[] = [];
   private readonly volumeToPoolKey_: Map<VolumeRenderable, string> = new Map();
   private readonly pool_ = new RenderablePool<VolumeRenderable>();
   private readonly initialChannelProps_?: ChannelProps[];
@@ -263,7 +266,8 @@ export class VolumeLayer extends Layer implements ChannelsEnabled {
       chunksToRender.some(
         (chunk, index) =>
           chunk !== this.renderedChunks_[index].chunk ||
-          chunk.texture !== this.renderedChunks_[index].texture
+          chunk.texture !== this.renderedChunks_[index].texture ||
+          chunk.atlasSlot !== this.renderedChunks_[index].atlasSlot
       );
 
     if (!chunksChanged) return false;
@@ -285,6 +289,7 @@ export class VolumeLayer extends Layer implements ChannelsEnabled {
     this.renderedChunks_ = chunksToRender.map((chunk) => ({
       chunk,
       texture: chunk.texture,
+      atlasSlot: chunk.atlasSlot,
     }));
 
     return true;

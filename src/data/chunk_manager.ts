@@ -8,6 +8,7 @@ import {
   setChunkRegions,
 } from "./chunk_memory";
 import { ChunkingOptions } from "./chunking";
+import { ChunkAtlas } from "./chunk_atlas";
 import { ChunkCache, RequestLimiter, SourceChunkLru } from "./chunk_cache";
 import { ChunkStore } from "./chunk_store";
 import { computeSourceChunkStats, SourceChunkStats } from "./chunk_stats";
@@ -18,7 +19,7 @@ import {
   Texture,
   textureStorageBytes,
 } from "../objects/textures/texture";
-import { Texture3D } from "../objects/textures/texture_3d";
+import { Texture3D, TextureRegion } from "../objects/textures/texture_3d";
 import { Logger } from "../utilities/logger";
 
 /**
@@ -51,6 +52,9 @@ export class ChunkManager {
   // Outlives stores so a source shown again reuses its cached source chunks.
   private readonly caches_ = new WeakMap<ChunkSource, ChunkCache>();
   private readonly awaitingUpload_ = new Map<Chunk, ChunkStore>();
+  // One atlas per store and LOD when atlases are on.
+  private readonly atlases_ = new Map<ChunkStore, Map<number, ChunkAtlas>>();
+  private readonly atlasMaxTextureSize_?: number;
   private readonly queue_: ChunkQueue;
 
   private readonly uploadTexture_?: (texture: Texture) => void;
@@ -68,9 +72,11 @@ export class ChunkManager {
     maxConcurrentRequests: number = DEFAULT_MAX_CONCURRENT_REQUESTS,
     gpuUploadBudgetMs: number = DEFAULT_GPU_UPLOAD_BUDGET_MS,
     chunkCacheBytes: number = DEFAULT_CHUNK_CACHE_BYTES,
-    chunking: ChunkingOptions = {}
+    chunking: ChunkingOptions = {},
+    atlasMaxTextureSize?: number
   ) {
     this.chunking_ = chunking;
+    this.atlasMaxTextureSize_ = atlasMaxTextureSize;
     this.sourceChunks_ = new SourceChunkLru(chunkCacheBytes);
     this.uploadTexture_ = uploadTexture;
     this.disposeTexture_ = disposeTexture;
@@ -175,6 +181,10 @@ export class ChunkManager {
         this.disposeChunkTexture(store, chunk);
         chunk.state = "unloaded";
       }
+      for (const atlas of this.atlases_.get(store)?.values() ?? []) {
+        for (const page of atlas.pages) this.disposeTexture_?.(page);
+      }
+      this.atlases_.delete(store);
       this.stores_.splice(i, 1);
     }
   }
@@ -200,7 +210,7 @@ export class ChunkManager {
 
     candidates.sort((a, b) => comparePriority(a.chunk, b.chunk));
 
-    let committedBytes = this.getGpuResidentBytes_();
+    let committedBytes = this.residentBytes();
     const victims = this.evictionCandidates();
     let oversized = false;
 
@@ -292,7 +302,7 @@ export class ChunkManager {
       const victim = victims.shift()!;
       if (victim.chunk.texture === undefined) continue;
 
-      committedBytes -= textureStorageBytes(victim.chunk.texture);
+      committedBytes -= this.chunkResidentBytes(victim.store, victim.chunk);
       this.disposeChunkTexture(victim.store, victim.chunk);
       victim.chunk.state = "unloaded";
       victim.chunk.releasedAt = undefined;
@@ -316,17 +326,105 @@ export class ChunkManager {
     // whole budget still makes progress.
     for (const chunk of pending) {
       const store = this.awaitingUpload_.get(chunk)!;
+      if (this.atlasMaxTextureSize_) {
+        // A full atlas leaves the chunk waiting until eviction frees a slot.
+        if (!this.uploadToAtlas(store, chunk)) continue;
+      } else {
+        const texture = Texture3D.createWithChunk(chunk);
+        this.uploadTexture_(texture);
+        store.setChunkTexture(chunk, texture);
+      }
       this.awaitingUpload_.delete(chunk);
-      const texture = Texture3D.createWithChunk(chunk);
-      this.uploadTexture_(texture);
-      store.setChunkTexture(chunk, texture);
       clearChunkData(chunk);
       if (performance.now() >= deadline) break;
     }
   }
 
+  private uploadToAtlas(store: ChunkStore, chunk: Chunk): boolean {
+    const atlas = this.atlasFor(store, chunk);
+    const { x, y, z, t } = chunk.chunkIndex;
+    const slot = atlas.allocate(`${t}:${z}:${y}:${x}`);
+    if (slot === undefined) return false;
+    const texture = atlas.write(
+      slot,
+      chunk.regions ?? [wholeChunkRegion(chunk)]
+    );
+    this.uploadTexture_!(texture);
+    chunk.atlasSlot = slot;
+    store.setChunkTexture(chunk, texture);
+    return true;
+  }
+
+  private atlasFor(store: ChunkStore, chunk: Chunk): ChunkAtlas {
+    let atlases = this.atlases_.get(store);
+    if (!atlases) {
+      atlases = new Map();
+      this.atlases_.set(store, atlases);
+    }
+    let atlas = atlases.get(chunk.lod);
+    if (!atlas) {
+      const sample = chunk.data ?? chunk.regions![0].data;
+      const shape = store.chunkShape(chunk.lod);
+      const slotBytes = shape.x * shape.y * shape.z * sample.BYTES_PER_ELEMENT;
+      const counts = store.getChunkCounts(chunk.lod);
+      // Enough slots for every chunk of one timepoint at this LOD, within
+      // the memory limit.
+      const slots = Math.max(
+        1,
+        Math.min(
+          counts.x * counts.y * counts.z * store.channelCount,
+          Math.floor(this.memoryLimitBytes_ / slotBytes)
+        )
+      );
+      atlas = new ChunkAtlas(
+        sample,
+        { ...shape },
+        slots,
+        this.atlasMaxTextureSize_!
+      );
+      atlases.set(chunk.lod, atlas);
+    }
+    return atlas;
+  }
+
+  // GPU bytes held by resident chunks. Atlases count only their used slots,
+  // so the memory limit is enforced against chunks, not reserved space.
+  private residentBytes(): number {
+    let bytes = this.getGpuResidentBytes_();
+    for (const atlases of this.atlases_.values()) {
+      for (const atlas of atlases.values()) {
+        for (const page of atlas.pages) bytes -= textureStorageBytes(page);
+        bytes += atlas.usedSlots * atlas.slotBytes;
+      }
+    }
+    return bytes;
+  }
+
+  private chunkResidentBytes(store: ChunkStore, chunk: Chunk): number {
+    if (chunk.atlasSlot) {
+      return this.atlases_.get(store)!.get(chunk.lod)!.slotBytes;
+    }
+    return textureStorageBytes(chunk.texture!);
+  }
+
   private disposeChunkTexture(store: ChunkStore, chunk: Chunk) {
     const texture = store.clearChunkTexture(chunk);
+    if (chunk.atlasSlot) {
+      this.atlases_.get(store)?.get(chunk.lod)?.release(chunk.atlasSlot);
+      chunk.atlasSlot = undefined;
+      return;
+    }
     if (texture !== undefined) this.disposeTexture_?.(texture);
   }
+}
+
+function wholeChunkRegion(chunk: Chunk): TextureRegion {
+  const shape = { x: chunk.shape.x, y: chunk.shape.y, z: chunk.shape.z };
+  return {
+    data: chunk.data!,
+    dataShape: shape,
+    from: { x: 0, y: 0, z: 0 },
+    to: { x: 0, y: 0, z: 0 },
+    size: shape,
+  };
 }

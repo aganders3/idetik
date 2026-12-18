@@ -111,6 +111,9 @@ export abstract class Renderer {
 
   public abstract get gpuTextureBytes(): number;
 
+  /** Largest width, height or depth of a 3D texture. */
+  public abstract get max3DTextureSize(): number;
+
   public abstract get gpuTextureCount(): number;
 
   public abstract uploadTexture(texture: Texture): void;

@@ -4,6 +4,7 @@ import { Layer } from "../core/layer";
 import { Viewport } from "../core/viewport";
 import {
   AtlasVolumeLevel,
+  AtlasVolumeMode,
   AtlasVolumeRenderable,
 } from "../objects/renderable/atlas_volume_renderable";
 import type { IdetikContext } from "../idetik";
@@ -49,6 +50,21 @@ export class AtlasVolumeLayer extends Layer implements ChannelsEnabled {
 
   /** Alpha where a ray stops early. Defaults to `0.99`. */
   public earlyTerminationAlpha = 0.99;
+
+  /**
+   * How samples along a ray combine. `"composite"` blends them by opacity
+   * (`opacityMultiplier`, `earlyTerminationAlpha`); `"mip"` draws each
+   * channel's maximum intensity, dimmed by {@link attenuation}. Channels add
+   * in both. Defaults to `"composite"`.
+   */
+  public mode: AtlasVolumeMode = "composite";
+
+  /**
+   * MIP only: dims each sample by `exp(-attenuation * s)`, where `s` sums the
+   * normalized intensity in front of it per voxel, so near structures win
+   * over far ones. `0` is a plain MIP. Defaults to `0`.
+   */
+  public attenuation = 0;
 
   protected override requiresSceneDepth_ = true;
 
@@ -167,7 +183,10 @@ export class AtlasVolumeLayer extends Layer implements ChannelsEnabled {
 
     const chunksChanged = this.updateChunks(view);
 
+    this.volume_.mode = this.mode;
     const appearance = [
+      this.mode,
+      this.attenuation,
       this.debugShowDegenerateRays,
       this.relativeStepSize,
       this.opacityMultiplier,
@@ -233,6 +252,7 @@ export class AtlasVolumeLayer extends Layer implements ChannelsEnabled {
         this.relativeStepSize * this.interactiveStepSizeScale_,
       u_opacityMultiplier: this.opacityMultiplier,
       u_earlyTerminationAlpha: this.earlyTerminationAlpha,
+      u_attenuation: this.attenuation,
     };
   }
 }

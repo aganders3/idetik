@@ -61,6 +61,11 @@ uniform bool u_debugShowDegenerateRays;
 uniform float u_relativeStepSize;
 uniform float u_opacityMultiplier;
 uniform float u_earlyTerminationAlpha;
+#ifdef MIP
+// Each sample is dimmed by exp(-attenuation * the normalized intensity in
+// front of it, summed per voxel). Zero is a plain maximum intensity projection.
+uniform float u_attenuation;
+#endif
 
 // The visible channels, packed from index 0, and their source channels.
 uniform int u_channelCount;
@@ -97,6 +102,17 @@ vec2 findBoxIntersectionsAlongRay(vec3 rayOrigin, vec3 rayDir, vec3 boxMin, vec3
     tExit = max(tEnter, tExit);
 
     return vec2(tEnter, tExit);
+}
+
+vec3 channelColor(int k, float value, vec3 linearColor) {
+    if (u_hasColorMap[k] < 0.5) return linearColor;
+    float x = clamp(value, 0.0, 1.0) * 47.0;
+    int j = min(int(x), 46);
+    return mix(
+        srgbToLinear(u_colorMap[k * 48 + j]),
+        srgbToLinear(u_colorMap[k * 48 + j + 1]),
+        x - float(j)
+    );
 }
 
 float fetchPage(int page, ivec3 texel) {
@@ -172,6 +188,17 @@ void main() {
     ivec3 lastOffset = ivec3(u_chunkShape) - 1;
 
     vec4 accumulatedColor = vec4(0.0);
+#ifdef MIP
+    // Per channel: the brightest attenuated sample, and the attenuation of
+    // the next sample, which bounds every later one.
+    float mipMax[MAX_CHANNELS];
+    float mipAttenuation[MAX_CHANNELS];
+    for (int k = 0; k < u_channelCount; k++) {
+        mipMax[k] = 0.0;
+        mipAttenuation[k] = 1.0;
+    }
+    float attenuationPerStep = u_attenuation * length(stepVoxels);
+#endif
     int i = 0;
     while (i < numSamples && accumulatedColor.a < u_earlyTerminationAlpha) {
         vec3 p = clamp(entry + stepVoxels * float(i), vec3(0.0), lastVoxel);
@@ -213,26 +240,41 @@ void main() {
 
             float raw = fetchPage(page, texel);
             float value = (raw + u_valueOffset[k]) * u_valueScale[k];
+#ifdef MIP
+            value = clamp(value, 0.0, 1.0);
+            if (value == 0.0) continue;
+            mipMax[k] = max(mipMax[k], value * mipAttenuation[k]);
+            mipAttenuation[k] *= exp(-attenuationPerStep * value);
+#else
             if (value == 0.0) continue;
 
-            vec3 sampleColor = linearColors[k];
-            if (u_hasColorMap[k] > 0.5) {
-                float x = clamp(value, 0.0, 1.0) * 47.0;
-                int j = min(int(x), 46);
-                sampleColor = mix(
-                    srgbToLinear(u_colorMap[k * 48 + j]),
-                    srgbToLinear(u_colorMap[k * 48 + j + 1]),
-                    x - float(j)
-                );
-            }
-
+            vec3 sampleColor = channelColor(k, value, linearColors[k]);
             float sampleAlpha = clamp(value * intensityScale * u_channelOpacity[k], 0.0, 1.0);
             float blendedSampleAlpha = (1.0 - accumulatedColor.a) * sampleAlpha;
             accumulatedColor.a += blendedSampleAlpha;
             accumulatedColor.rgb += sampleColor * u_channelEmission[k] * blendedSampleAlpha;
+#endif
         }
         i++;
+#ifdef MIP
+        // Stop once no later sample can beat any channel's maximum.
+        bool done = true;
+        for (int k = 0; k < u_channelCount; k++) {
+            done = done && mipAttenuation[k] <= mipMax[k];
+        }
+        if (done) break;
+#endif
     }
+
+#ifdef MIP
+    // Channels add, each as opaque as its maximum.
+    for (int k = 0; k < u_channelCount; k++) {
+        float alpha = clamp(mipMax[k] * u_channelOpacity[k], 0.0, 1.0);
+        vec3 color = channelColor(k, mipMax[k], linearColors[k]);
+        accumulatedColor.rgb += color * u_channelEmission[k] * alpha;
+        accumulatedColor.a = max(accumulatedColor.a, alpha);
+    }
+#endif
 
     fragColor = accumulatedColor;
 }

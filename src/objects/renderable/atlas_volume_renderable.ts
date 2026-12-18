@@ -25,6 +25,12 @@ export type AtlasVolumeLevel = {
   channelCount: number;
 };
 
+/**
+ * `"composite"` blends samples front to back by opacity; `"mip"` keeps each
+ * channel's brightest sample, optionally attenuated by what lies in front.
+ */
+export type AtlasVolumeMode = "composite" | "mip";
+
 type SlotTable = {
   level: AtlasVolumeLevel;
   data: Uint32Array;
@@ -51,6 +57,7 @@ export class AtlasVolumeRenderable extends RenderableObject {
     0
   );
   private warnedPages_ = false;
+  private mode_: AtlasVolumeMode = "composite";
 
   constructor() {
     super();
@@ -130,9 +137,23 @@ export class AtlasVolumeRenderable extends RenderableObject {
       if (table) table.texture.data = table.data;
     }
 
-    if (this.pages_.length > 0) {
-      this.programName = dataTypeToShader(this.pages_[0].dataType);
-    }
+    this.updateProgram();
+  }
+
+  /** How samples along a ray combine. Defaults to `"composite"`. */
+  public get mode(): AtlasVolumeMode {
+    return this.mode_;
+  }
+
+  public set mode(mode: AtlasVolumeMode) {
+    this.mode_ = mode;
+    this.updateProgram();
+  }
+
+  private updateProgram() {
+    if (this.pages_.length === 0) return;
+    const shader = dataTypeToShader(this.pages_[0].dataType);
+    this.programName = this.mode_ === "mip" ? `${shader}Mip` : shader;
   }
 
   // Reuses the table when the grid is unchanged, clearing it.

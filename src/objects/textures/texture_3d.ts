@@ -61,6 +61,25 @@ export class Texture3D extends Texture {
     return this.regions_;
   }
 
+  /** Queues boxes to upload into the existing texture on its next bind. */
+  public setRegions(regions: TextureRegion[]): void {
+    this.data_ = null;
+    this.regions_ = regions;
+    this.needsUpdate = true;
+  }
+
+  /** A texture with storage but no data, filled later with regions. */
+  public static createEmpty(
+    sample: DataTextureTypedArray,
+    width: number,
+    height: number,
+    depth: number
+  ): Texture3D {
+    const texture = new Texture3D(sample, width, height, depth);
+    texture.setRegions([]);
+    return texture;
+  }
+
   public override releaseCpuData(): void {
     super.releaseCpuData();
     this.regions_ = null;

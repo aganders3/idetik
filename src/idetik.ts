@@ -74,6 +74,12 @@ export type IdetikProps = {
    * override it with their own `chunking`. Defaults to the stored chunks.
    */
   chunking?: ChunkingOptions;
+  /**
+   * Experimental. Stores each source's chunks in one preallocated texture
+   * per level of detail instead of one texture per chunk, which lets volumes
+   * draw up to 8 channels. Defaults to `false`.
+   */
+  chunkAtlas?: boolean;
   /** Controls how the renderer produces the final image. */
   rendererSettings?: RendererSettings;
 };
@@ -237,7 +243,8 @@ export class Idetik {
       params.chunkCacheMB === undefined
         ? undefined
         : params.chunkCacheMB * 1024 * 1024,
-      params.chunking
+      params.chunking,
+      params.chunkAtlas ? this.renderer_.max3DTextureSize : undefined
     );
     this.context_ = {
       chunkManager: this.chunkManager_,

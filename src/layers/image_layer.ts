@@ -413,6 +413,10 @@ export class ImageLayer extends Layer implements ChannelsEnabled {
     const existing = this.visibleChunks_.get(chunk);
     if (existing) {
       existing.setTexture(0, texture);
+      // A chunk reloaded into an atlas can land in a different slot.
+      if (chunk.atlasSlot) {
+        existing.worldToTexCoord = worldToTexCoordForChunk(chunk, this.axes_);
+      }
       return existing;
     }
 
@@ -530,6 +534,12 @@ export class ImageLayer extends Layer implements ChannelsEnabled {
     texel[u] = uIdx;
     texel[v] = vIdx;
     texel[w] = this.sliceIndexForChunk(chunk);
+    const origin = chunk.atlasSlot?.origin;
+    if (origin) {
+      texel.x += origin.x;
+      texel.y += origin.y;
+      texel.z += origin.z;
+    }
     return (
       (await image.textures[0].readTexel?.(texel.x, texel.y, texel.z)) ?? null
     );

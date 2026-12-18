@@ -4,6 +4,7 @@ import {
 } from "../objects/textures/texture";
 import type { TextureRegion } from "../objects/textures/texture_3d";
 import type { ChunkingOptions } from "./chunking";
+import type { AtlasSlot } from "./chunk_atlas";
 import { Logger } from "../utilities/logger";
 import { mat4, vec3 } from "gl-matrix";
 import { AxisComponent, SliceAxes } from "../math/axes";
@@ -51,6 +52,8 @@ export type Chunk = {
   data?: ChunkData;
   /** Boxes of source chunks to assemble on the GPU, when not in `data`. */
   regions?: TextureRegion[];
+  /** Where the chunk sits in its store's atlas, when `texture` is one. */
+  atlasSlot?: AtlasSlot;
   texture?: Texture;
   releasedAt?: DOMHighResTimeStamp;
   state: "unloaded" | "queued" | "loading" | "loaded";
@@ -196,11 +199,22 @@ export function coordToChunkIndex(
 export function worldToTexCoordForChunk(chunk: Chunk, axes: SliceAxes): mat4 {
   const scale = vec3.create();
   const translation = vec3.create();
+  const texture = chunk.texture as
+    | { width: number; height: number; depth: number }
+    | undefined;
+  const textureSize = {
+    x: texture?.width ?? chunk.shape.x,
+    y: texture?.height ?? chunk.shape.y,
+    z: texture?.depth ?? chunk.shape.z,
+  };
   for (const axis of ["x", "y", "z"] as const) {
     const centerShift = axis === axes.w ? 0.5 * chunk.scale[axis] : 0;
     const component = AxisComponent[axis];
-    scale[component] = 1 / (chunk.scale[axis] * chunk.shape[axis]);
-    translation[component] = centerShift - chunk.offset[axis];
+    // In an atlas, the chunk is a box of the texture starting at its slot.
+    const slotOffset = (chunk.atlasSlot?.origin[axis] ?? 0) * chunk.scale[axis];
+    const size = chunk.atlasSlot ? textureSize[axis] : chunk.shape[axis];
+    scale[component] = 1 / (chunk.scale[axis] * size);
+    translation[component] = centerShift - chunk.offset[axis] + slotOffset;
   }
   const m = mat4.fromScaling(mat4.create(), scale);
   return mat4.translate(m, m, translation);

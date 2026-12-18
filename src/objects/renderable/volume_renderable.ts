@@ -1,4 +1,3 @@
-import type { Shader } from "../../renderers/shaders";
 import { RenderableObject } from "../../core/renderable_object";
 import { BoxGeometry } from "../geometry/box_geometry";
 import { type Texture, TextureDataType } from "../textures/texture";
@@ -24,8 +23,8 @@ export type VolumeRenderableProps = {
  * A ray-marched box that draws multi-channel volumetric data.
  *
  * The renderable draws a unit box and ray marches through 3D chunk
- * textures in the fragment shader. Up to 4 channels blend in a single
- * pass and all loaded channels must share one texture data type. Front
+ * textures in the fragment shader. Up to 4 channels, or 8 from a chunk
+ * atlas, blend in a single pass and all loaded channels must share one texture data type. Front
  * faces are culled and depth testing is off by default.
  * {@link VolumeLayer} constructs and pools one instance per spatial chunk
  * group, streams chunk textures in with {@link updateVolumeWithChunk},
@@ -43,7 +42,11 @@ export class VolumeRenderable extends RenderableObject {
 
   private channels_: Required<Channel>[];
   private loadedChannels_: Set<number> = new Set();
-  private readonly colorMaps_: number[] = new Array(4 * 48 * 3).fill(0);
+  private readonly colorMaps_: number[] = new Array(
+    MAX_ATLAS_CHANNELS * 48 * 3
+  ).fill(0);
+  // Set when channels are slots of a chunk atlas, which is texture 0.
+  private atlas_?: { chunkSize: vec3; slotOrigins: Map<number, vec3> };
 
   private readonly channelToTextureIndex_: Map<number, number> = new Map();
 
@@ -78,6 +81,29 @@ export class VolumeRenderable extends RenderableObject {
     if (!chunk.texture) return;
 
     const channelIndex = chunk.chunkIndex.c;
+
+    if (chunk.atlasSlot) {
+      const { x, y, z } = chunk.atlasSlot.origin;
+      this.atlas_ ??= {
+        chunkSize: vec3.fromValues(chunk.shape.x, chunk.shape.y, chunk.shape.z),
+        slotOrigins: new Map(),
+      };
+      this.atlas_.slotOrigins.set(channelIndex, vec3.fromValues(x, y, z));
+      let page = this.textures.indexOf(chunk.texture);
+      if (page === -1) {
+        if (this.textures.length >= MAX_ATLAS_PAGES) {
+          throw new Error(
+            `A volume chunk's channels span more than ${MAX_ATLAS_PAGES} atlas pages`
+          );
+        }
+        page = this.textures.length;
+        this.setTexture(page, chunk.texture);
+      }
+      this.channelToTextureIndex_.set(channelIndex, page);
+      this.programName = `${dataTypeToVolumeShader(chunk.texture.dataType)}Atlas`;
+      this.loadedChannels_.add(channelIndex);
+      return;
+    }
 
     const textureIndex = this.channelToTextureIndex_.get(channelIndex);
     if (textureIndex !== undefined) {
@@ -125,27 +151,25 @@ export class VolumeRenderable extends RenderableObject {
     this.clearTextures();
     this.channelToTextureIndex_.clear();
     this.clearLoadedChannels();
+    this.atlas_ = undefined;
   }
 
   /**
-   * Returns per-channel sampler, color, contrast, opacity, emission,
-   * and visibility uniforms for up to 4 loaded channels plus the voxel
-   * scale.
+   * Returns per-channel color, contrast, opacity, emission and visibility
+   * uniforms for the loaded channels, up to 4 with one texture per channel or
+   * 8 from an atlas, plus the voxel scale and the textures to sample.
    */
   public override getUniforms(): Record<string, number[] | number> {
-    const loadedAndVisibleTextures = [0, 0, 0, 0];
-    // prettier-ignore
-    const colors = [
-      1, 1, 1,
-      1, 1, 1,
-      1, 1, 1,
-      1, 1, 1,
-    ]
-    const hasColorMap = [0, 0, 0, 0];
-    const valueOffset = [0, 0, 0, 0];
-    const valueScale = [1, 1, 1, 1];
-    const channelOpacity = [1, 1, 1, 1];
-    const channelEmission = [1, 1, 1, 1];
+    const atlas = this.atlas_;
+    const maxChannels = atlas ? MAX_ATLAS_CHANNELS : MAX_TEXTURE_CHANNELS;
+    const colors = new Array(maxChannels * 3).fill(1);
+    const hasColorMap = new Array(maxChannels).fill(0);
+    const valueOffset = new Array(maxChannels).fill(0);
+    const valueScale = new Array(maxChannels).fill(1);
+    const channelOpacity = new Array(maxChannels).fill(1);
+    const channelEmission = new Array(maxChannels).fill(1);
+    const slotOrigins = new Array(maxChannels * 3).fill(0);
+    const slotPages = new Array(maxChannels).fill(0);
     const samplerUniforms: number[] = [];
 
     // Allow to render without channel props specified
@@ -154,7 +178,8 @@ export class VolumeRenderable extends RenderableObject {
       this.channelToTextureIndex_.size
     );
 
-    for (let i = 0; i < numTotalChannels && samplerUniforms.length < 4; i++) {
+    let k = 0;
+    for (let i = 0; i < numTotalChannels && k < maxChannels; i++) {
       const textureIndex = this.channelToTextureIndex_.get(i);
       if (textureIndex === undefined || !this.loadedChannels_.has(i)) continue;
 
@@ -162,7 +187,6 @@ export class VolumeRenderable extends RenderableObject {
       const channel = validateChannel(texture, this.channels_[i] || {});
       if (!channel.visible) continue;
 
-      const k = samplerUniforms.length;
       const [r, g, b] = channel.color.rgb;
       colors[k * 3] = r;
       colors[k * 3 + 1] = g;
@@ -175,37 +199,54 @@ export class VolumeRenderable extends RenderableObject {
         hasColorMap[k] = 1;
       }
 
-      samplerUniforms.push(textureIndex);
+      if (atlas) {
+        slotOrigins.splice(k * 3, 3, ...atlas.slotOrigins.get(i)!);
+        slotPages[k] = textureIndex;
+      } else {
+        samplerUniforms.push(textureIndex);
+      }
       valueOffset[k] = -channel.contrastLimits[0];
       valueScale[k] =
         1 / (channel.contrastLimits[1] - channel.contrastLimits[0]);
-      loadedAndVisibleTextures[k] = 1;
 
       channelOpacity[k] = channel.opacity;
       channelEmission[k] = channel.emission;
+      k++;
     }
 
-    return samplerUniforms.reduce<Record<string, number[] | number>>(
-      (uniforms, textureIndex, i) => {
+    // Upload only the visible channels' entries; uniform uploads dominate
+    // the CPU cost of drawing many chunks.
+    const n = Math.max(k, 1);
+    const uniforms: Record<string, number[] | number> = {
+      u_channelCount: k,
+      "u_color[0]": colors.slice(0, n * 3),
+      "u_hasColorMap[0]": hasColorMap.slice(0, n),
+      ...(hasColorMap.includes(1) && {
+        "u_colorMap[0]": this.colorMaps_.slice(0, n * 48 * 3),
+      }),
+      "u_valueOffset[0]": valueOffset.slice(0, n),
+      "u_valueScale[0]": valueScale.slice(0, n),
+      "u_channelOpacity[0]": channelOpacity.slice(0, n),
+      "u_channelEmission[0]": channelEmission.slice(0, n),
+      u_voxelScale: [
+        this.voxelScale[0],
+        this.voxelScale[1],
+        this.voxelScale[2],
+      ],
+    };
+    if (atlas) {
+      this.textures.forEach((_, page) => {
+        uniforms[`u_atlas${page}`] = page;
+      });
+      uniforms["u_slotPage[0]"] = slotPages.slice(0, n);
+      uniforms["u_slotOrigin[0]"] = slotOrigins.slice(0, n * 3);
+      uniforms.u_chunkSize = [...atlas.chunkSize];
+    } else {
+      samplerUniforms.forEach((textureIndex, i) => {
         uniforms[`u_channel${i}Sampler`] = textureIndex;
-        return uniforms;
-      },
-      {
-        u_visible: loadedAndVisibleTextures,
-        "u_color[0]": colors,
-        u_hasColorMap: hasColorMap,
-        ...(hasColorMap.includes(1) && { "u_colorMap[0]": this.colorMaps_ }),
-        u_valueOffset: valueOffset,
-        u_valueScale: valueScale,
-        u_channelOpacity: channelOpacity,
-        u_channelEmission: channelEmission,
-        u_voxelScale: [
-          this.voxelScale[0],
-          this.voxelScale[1],
-          this.voxelScale[2],
-        ],
-      }
-    );
+      });
+    }
+    return uniforms;
   }
 
   /**
@@ -262,7 +303,13 @@ export class VolumeRenderable extends RenderableObject {
   }
 }
 
-function dataTypeToVolumeShader(dataType: TextureDataType): Shader {
+const MAX_TEXTURE_CHANNELS = 4;
+const MAX_ATLAS_CHANNELS = 8;
+const MAX_ATLAS_PAGES = 4;
+
+function dataTypeToVolumeShader(
+  dataType: TextureDataType
+): "intVolume" | "uintVolume" | "floatVolume" {
   switch (dataType) {
     case "byte":
     case "int":

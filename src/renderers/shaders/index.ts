@@ -27,6 +27,9 @@ export type Shader =
   | "projectedLine"
   | "uintScalarImage"
   | "uintVolume"
+  | "intVolumeAtlas"
+  | "uintVolumeAtlas"
+  | "floatVolumeAtlas"
   | "wireframe"
   | "meshDepth"
   | "pointsDepth"
@@ -92,6 +95,27 @@ export const shaderCode: Record<Shader, ShaderCode> = {
     vertex: volumeVertexShader,
     fragment: volumeFragmentShader,
     fragmentDefines: new Map([["TEXTURE_DATA_TYPE_UINT", "1"]]),
+  },
+  floatVolumeAtlas: {
+    vertex: volumeVertexShader,
+    fragment: volumeFragmentShader,
+    fragmentDefines: new Map([["ATLAS", "1"]]),
+  },
+  intVolumeAtlas: {
+    vertex: volumeVertexShader,
+    fragment: volumeFragmentShader,
+    fragmentDefines: new Map([
+      ["TEXTURE_DATA_TYPE_INT", "1"],
+      ["ATLAS", "1"],
+    ]),
+  },
+  uintVolumeAtlas: {
+    vertex: volumeVertexShader,
+    fragment: volumeFragmentShader,
+    fragmentDefines: new Map([
+      ["TEXTURE_DATA_TYPE_UINT", "1"],
+      ["ATLAS", "1"],
+    ]),
   },
   meshDepth: {
     vertex: depthVertexShader,

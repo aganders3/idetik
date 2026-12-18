@@ -109,6 +109,10 @@ export class WebGLRenderer extends Renderer {
     this.resize(this.canvas.width, this.canvas.height);
   }
 
+  public override get max3DTextureSize(): number {
+    return this.gl_.getParameter(this.gl_.MAX_3D_TEXTURE_SIZE);
+  }
+
   public get gpuTextureBytes() {
     return this.textures_.gpuTextureBytes;
   }

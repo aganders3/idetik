@@ -64,6 +64,7 @@ export class AtlasVolumeRenderable extends RenderableObject {
   );
   private warnedPages_ = false;
   private mode_: AtlasVolumeMode = "composite";
+  private debug_ = false;
 
   constructor() {
     super();
@@ -150,10 +151,21 @@ export class AtlasVolumeRenderable extends RenderableObject {
     this.updateProgram();
   }
 
+  /** Compiles in the debug modes, which slow every sample. */
+  public get debug(): boolean {
+    return this.debug_;
+  }
+
+  public set debug(debug: boolean) {
+    this.debug_ = debug;
+    this.updateProgram();
+  }
+
   private updateProgram() {
     if (this.pages_.length === 0) return;
     const shader = dataTypeToShader(this.pages_[0].dataType);
-    this.programName = this.mode_ === "mip" ? `${shader}Mip` : shader;
+    const mode = this.mode_ === "mip" ? "Mip" : "";
+    this.programName = `${shader}${mode}${this.debug_ ? "Debug" : ""}`;
   }
 
   // Every level's grid stacked in z, channels within a level. Reused, and

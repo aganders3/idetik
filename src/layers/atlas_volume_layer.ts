@@ -220,6 +220,7 @@ export class AtlasVolumeLayer extends Layer implements ChannelsEnabled {
     const chunksChanged = this.updateChunks(view);
 
     this.volume_.mode = this.mode;
+    this.volume_.debug = this.debugMode !== "none";
     const appearance = [
       this.mode,
       this.debugMode,

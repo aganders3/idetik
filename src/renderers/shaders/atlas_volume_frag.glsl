@@ -192,26 +192,14 @@ void main() {
         linearColors[ch] = srgbToLinear(u_color[ch]);
     }
 
-    vec3 lastVoxel = u_volumeSize - 1e-3;
-    float clipWEntry = dot(u_clipWGrad, entry) + u_clipW0;
-    float clipWStep = dot(u_clipWGrad, stepVoxels);
-
     // All channels sample one level: the finest from the wanted one where
     // every channel is resident. Per channel, its page and the offset from
-    // level voxels to its atlas texels; the region of volume voxels where
-    // this holds; the level's voxel bounds in that chunk.
+    // level voxels to its atlas texels.
     int slotPage[MAX_CHANNELS];
-    ivec3 slotBase[MAX_CHANNELS];
-    int sampleLevel = 0;
-    ivec3 voxelMin = ivec3(0);
-    ivec3 voxelMax = ivec3(0);
-    vec3 regionLo = vec3(1e30);
-    vec3 regionHi = vec3(-1e30);
-    bool anyResident = false;
-    int wanted = 0;
-    float levelLo = -1e30;
-    float levelHi = u_levelCount > 1 ? u_levelStart[1] : 1e30;
+    ivec3 slotOrigin[MAX_CHANNELS];
+#ifdef DEBUG
     float edgeAlpha = 0.0;
+#endif
 
     vec4 accumulatedColor = vec4(0.0);
 #ifdef MIP
@@ -219,50 +207,54 @@ void main() {
     // the next sample, which bounds every later one.
     float mipMax[MAX_CHANNELS];
     float mipAttenuation[MAX_CHANNELS];
+#ifdef DEBUG
     int mipLevel[MAX_CHANNELS];
     bool mipFallback[MAX_CHANNELS];
+#endif
     for (int k = 0; k < u_channelCount; k++) {
         mipMax[k] = 0.0;
         mipAttenuation[k] = 1.0;
+#ifdef DEBUG
         mipLevel[k] = 0;
         mipFallback[k] = false;
+#endif
     }
     float attenuationPerStep = u_attenuation * length(stepVoxels);
 #endif
     // Sample positions are entry + stepVoxels * s. Within a band of one
-    // wanted level s = bandStart + bandStep * stride, the stride being the level's
-    // voxel size, so coarse regions take coarse steps.
+    // wanted level s = bandStart + n * stride, the stride being the level's
+    // voxel size, so coarse regions take coarse steps. The level and chunk are
+    // resolved at a sample, along with the index where either may change.
+    int wanted = 0;
+    int sampleLevel = 0;
     float bandStart = 0.0;
     float stride = 1.0;
-    float stepScale = intensityScale;
-    int bandStep = 0;
     float sampleIndex = 0.0;
+    float stopIndex = -1.0;
+    vec3 levelScale = vec3(0.0);
+    vec3 levelOffset = vec3(0.0);
+    ivec3 voxelMin = ivec3(0);
+    ivec3 voxelMax = ivec3(0);
     while (sampleIndex < float(numSamples) - 0.5 * stride && accumulatedColor.a < u_earlyTerminationAlpha) {
-        vec3 p = clamp(entry + stepVoxels * sampleIndex, vec3(0.0), lastVoxel);
+        if (sampleIndex >= stopIndex) {
+            vec3 p = clamp(entry + stepVoxels * sampleIndex, vec3(0.0), u_volumeSize - 1e-3);
+            float clipWEntry = dot(u_clipWGrad, entry) + u_clipW0;
+            float clipWStep = dot(u_clipWGrad, stepVoxels);
+            float clipW = clipWEntry + clipWStep * sampleIndex;
 
-        // The level this depth wants; a change re-resolves the slots.
-        float clipW = clipWEntry + clipWStep * sampleIndex;
-        bool levelChanged = clipW >= levelHi || clipW < levelLo;
-        if (levelChanged) {
             int level = wanted;
             while (level + 1 < u_levelCount && clipW >= u_levelStart[level + 1]) level++;
             while (level > 0 && clipW < u_levelStart[level]) level--;
             if (level != wanted) {
                 bandStart = sampleIndex;
-                bandStep = 0;
                 stride = u_levelStep[level];
-                stepScale = intensityScale * stride;
             }
             wanted = level;
-            levelLo = level > 0 ? u_levelStart[level] : -1e30;
-            levelHi = level + 1 < u_levelCount ? u_levelStart[level + 1] : 1e30;
-        }
 
-        if (levelChanged || any(lessThan(p, regionLo)) || any(greaterThanEqual(p, regionHi))) {
-            regionLo = vec3(-1e30);
-            regionHi = vec3(1e30);
-            for (int lv = 0; lv < MAX_LEVELS; lv++) {
-                if (lv < wanted) continue;
+            vec3 regionLo = vec3(-1e30);
+            vec3 regionHi = vec3(1e30);
+            bool anyResident = false;
+            for (int lv = wanted; lv < u_levelCount; lv++) {
                 vec3 scale = u_levelScale[lv];
                 vec3 offset = u_levelOffset[lv];
                 vec3 shape = u_levelChunkShape[lv];
@@ -278,31 +270,42 @@ void main() {
                 for (int k = 0; k < u_channelCount; k++) {
                     uvec4 slot = texelFetch(u_slots, ivec3(cell.xy, layer + u_channel[k] * grid.z), 0);
                     slotPage[k] = int(slot.a) - 1;
-                    slotBase[k] = ivec3(slot.xyz) - ivec3(cellMin);
+                    slotOrigin[k] = ivec3(slot.xyz) - ivec3(cellMin);
                     allResident = allResident && slot.a != 0u;
                     anyResident = anyResident || slot.a != 0u;
                 }
                 if (allResident || lv + 1 >= u_levelCount) {
                     sampleLevel = lv;
+                    levelScale = scale;
+                    levelOffset = offset;
+                    // Within the chunk and the level.
                     voxelMin = ivec3(cellMin);
-                    voxelMax = voxelMin + ivec3(shape) - 1;
+                    voxelMax = min(ivec3(cellMin + shape), ivec3(u_levelSize[lv])) - 1;
                     break;
                 }
             }
+
+            // The samples left in this chunk and band. A margin leaves samples
+            // on a boundary to the next resolve, which checks them exactly.
+            float limit = min(float(numSamples) - 0.5 * stride, stepsToExit(entry, stepVoxels, regionLo, min(regionHi, u_volumeSize)));
+            float levelLo = wanted > 0 ? u_levelStart[wanted] : -1e30;
+            float levelHi = wanted + 1 < u_levelCount ? u_levelStart[wanted + 1] : 1e30;
+            if (clipWStep > 0.0) limit = min(limit, (levelHi - clipWEntry) / clipWStep);
+            else if (clipWStep < 0.0) limit = min(limit, (levelLo - clipWEntry) / clipWStep);
+
+            if (!anyResident) {
+                // Skip the rest of a chunk with nothing to sample.
+                float n = floor((sampleIndex - bandStart) / stride + 0.5);
+                sampleIndex = bandStart + max(n + 1.0, ceil((limit - bandStart) / stride)) * stride;
+                continue;
+            }
+            float count = max(1.0, ceil((limit - sampleIndex) / stride - 0.01));
+            stopIndex = sampleIndex + (count - 0.5) * stride;
         }
 
-        if (!anyResident) {
-            // Skip the rest of a region with nothing to sample.
-            float exitIndex = stepsToExit(entry, stepVoxels, regionLo, min(regionHi, u_volumeSize));
-            bandStep = max(bandStep + 1, int(ceil((exitIndex - bandStart) / stride)));
-            sampleIndex = bandStart + float(bandStep) * stride;
-            continue;
-        }
-
-        vec3 q = clamp(p * u_levelScale[sampleLevel] + u_levelOffset[sampleLevel], vec3(0.0), u_levelSize[sampleLevel] - 1e-3);
+        vec3 q = (entry + stepVoxels * sampleIndex) * levelScale + levelOffset;
         ivec3 voxel = clamp(ivec3(q), voxelMin, voxelMax);
-        int lv = sampleLevel;
-
+#ifdef DEBUG
         if (u_debugMode == 3 && edgeAlpha == 0.0) {
             // Near two faces of the chunk at once: on one of its edges.
             vec3 local = q - vec3(voxelMin);
@@ -310,39 +313,48 @@ void main() {
             vec3 near = vec3(lessThan(toFace, vec3(0.75)));
             if (near.x + near.y + near.z >= 2.0) edgeAlpha = 0.85 * (1.0 - accumulatedColor.a);
         }
-
+#endif
         for (int k = 0; k < u_channelCount; k++) {
             int page = slotPage[k];
             if (page < 0) continue;
-            float raw = fetchPage(page, slotBase[k] + voxel);
+            float raw = fetchPage(page, slotOrigin[k] + voxel);
             float value = (raw + u_valueOffset[k]) * u_valueScale[k];
 #ifdef MIP
             value = clamp(value, 0.0, 1.0);
             if (value == 0.0) continue;
             float attenuated = value * mipAttenuation[k];
+#ifdef DEBUG
             if (attenuated > mipMax[k]) {
-                mipMax[k] = attenuated;
-                mipLevel[k] = lv;
-                mipFallback[k] = lv > wanted;
+                mipLevel[k] = sampleLevel;
+                mipFallback[k] = sampleLevel > wanted;
             }
+#endif
+            mipMax[k] = max(mipMax[k], attenuated);
             mipAttenuation[k] *= exp(-attenuationPerStep * stride * value);
 #else
             if (value == 0.0) continue;
 
-            vec3 sampleColor = channelColor(k, value, linearColors[k]);
-            if (u_debugMode == 1) sampleColor = LOD_COLORS[(u_lodMin + lv) % 8];
-            else if (u_debugMode == 2 && lv > wanted) sampleColor = vec3(1.0, 0.1, 0.1);
-            float sampleAlpha = clamp(value * stepScale * u_channelOpacity[k], 0.0, 1.0);
+            // Converted per sample: reading linearColors here costs more in
+            // registers than the conversion does in time.
+            vec3 sampleColor = channelColor(k, value, srgbToLinear(u_color[k]));
+#ifdef DEBUG
+            if (u_debugMode == 1) sampleColor = LOD_COLORS[(u_lodMin + sampleLevel) % 8];
+            else if (u_debugMode == 2 && sampleLevel > wanted) sampleColor = vec3(1.0, 0.1, 0.1);
+#endif
+            float sampleAlpha = clamp(value * intensityScale * stride * u_channelOpacity[k], 0.0, 1.0);
             float blendedSampleAlpha = (1.0 - accumulatedColor.a) * sampleAlpha;
             accumulatedColor.a += blendedSampleAlpha;
             accumulatedColor.rgb += sampleColor * u_channelEmission[k] * blendedSampleAlpha;
 #endif
         }
-        bandStep++;
-        sampleIndex = bandStart + float(bandStep) * stride;
+        sampleIndex += stride;
 #ifdef MIP
         // Stop once no later sample can beat any channel's maximum.
+#ifdef DEBUG
         bool done = u_debugMode != 3;
+#else
+        bool done = true;
+#endif
         for (int k = 0; k < u_channelCount; k++) {
             done = done && mipAttenuation[k] <= mipMax[k];
         }
@@ -355,16 +367,20 @@ void main() {
     for (int k = 0; k < u_channelCount; k++) {
         float alpha = clamp(mipMax[k] * u_channelOpacity[k], 0.0, 1.0);
         vec3 color = channelColor(k, mipMax[k], linearColors[k]);
+#ifdef DEBUG
         if (u_debugMode == 1) color = LOD_COLORS[(u_lodMin + mipLevel[k]) % 8];
         else if (u_debugMode == 2 && mipFallback[k]) color = vec3(1.0, 0.1, 0.1);
+#endif
         accumulatedColor.rgb += color * u_channelEmission[k] * alpha;
         accumulatedColor.a = max(accumulatedColor.a, alpha);
     }
 #endif
 
+#ifdef DEBUG
     if (edgeAlpha > 0.0) {
         accumulatedColor.rgb = mix(accumulatedColor.rgb, vec3(1.0), edgeAlpha);
         accumulatedColor.a = max(accumulatedColor.a, edgeAlpha);
     }
+#endif
     fragColor = accumulatedColor;
 }

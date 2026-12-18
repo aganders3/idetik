@@ -34,6 +34,9 @@ export type Shader =
   | "intAtlasVolume"
   | "uintAtlasVolume"
   | "floatAtlasVolume"
+  | "intAtlasVolumeMip"
+  | "uintAtlasVolumeMip"
+  | "floatAtlasVolumeMip"
   | "wireframe"
   | "meshDepth"
   | "pointsDepth"
@@ -134,6 +137,27 @@ export const shaderCode: Record<Shader, ShaderCode> = {
     vertex: volumeVertexShader,
     fragment: atlasVolumeFragmentShader,
     fragmentDefines: new Map([["TEXTURE_DATA_TYPE_UINT", "1"]]),
+  },
+  floatAtlasVolumeMip: {
+    vertex: volumeVertexShader,
+    fragment: atlasVolumeFragmentShader,
+    fragmentDefines: new Map([["MIP", "1"]]),
+  },
+  intAtlasVolumeMip: {
+    vertex: volumeVertexShader,
+    fragment: atlasVolumeFragmentShader,
+    fragmentDefines: new Map([
+      ["TEXTURE_DATA_TYPE_INT", "1"],
+      ["MIP", "1"],
+    ]),
+  },
+  uintAtlasVolumeMip: {
+    vertex: volumeVertexShader,
+    fragment: atlasVolumeFragmentShader,
+    fragmentDefines: new Map([
+      ["TEXTURE_DATA_TYPE_UINT", "1"],
+      ["MIP", "1"],
+    ]),
   },
   meshDepth: {
     vertex: depthVertexShader,

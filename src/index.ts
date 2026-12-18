@@ -34,6 +34,7 @@ export { MeshLayer } from "./layers/mesh_layer";
 export type { MeshLayerProps } from "./layers/mesh_layer";
 export { VolumeLayer } from "./layers/volume_layer";
 export { AtlasVolumeLayer } from "./layers/atlas_volume_layer";
+export type { AtlasVolumeMode } from "./objects/renderable/atlas_volume_renderable";
 export type { VolumeLayerProps } from "./layers/volume_layer";
 export { LabelLayer } from "./layers/label_layer";
 export type { LabelLayerProps } from "./layers/label_layer";

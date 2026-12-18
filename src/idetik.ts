@@ -9,6 +9,7 @@ import { Viewport } from "./core/viewport";
 import { PixelSizeObserver } from "./utilities/pixel_size_observer";
 import type { Layer } from "./core/layer";
 import type { Geometry } from "./core/geometry";
+import type { Texture } from "./objects/textures/texture";
 
 const DEFAULT_MEMORY_LIMIT_MB = 2048;
 
@@ -87,6 +88,7 @@ export type IdetikProps = {
 export type IdetikContext = {
   chunkManager: ChunkManager;
   disposeGeometry: (geometry: Geometry) => void;
+  disposeTexture: (texture: Texture) => void;
 };
 
 function validateViewport(
@@ -249,6 +251,7 @@ export class Idetik {
     this.context_ = {
       chunkManager: this.chunkManager_,
       disposeGeometry: (geometry) => this.renderer_.disposeGeometry(geometry),
+      disposeTexture: (texture) => this.renderer_.disposeTexture(texture),
     };
 
     this.viewports_ = [];

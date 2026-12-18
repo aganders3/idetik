@@ -89,6 +89,11 @@ export class ChunkManager {
     this.queue_ = new ChunkQueue(2 * maxConcurrentRequests);
   }
 
+  /** Whether chunks upload into atlases, see `chunkAtlas` on Idetik. */
+  public get atlasEnabled(): boolean {
+    return this.atlasMaxTextureSize_ !== undefined;
+  }
+
   public get memoryLimitBytes(): number {
     return this.memoryLimitBytes_;
   }

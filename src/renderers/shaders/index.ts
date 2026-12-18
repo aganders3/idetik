@@ -31,16 +31,14 @@ export type Shader =
   | "intVolumeAtlas"
   | "uintVolumeAtlas"
   | "floatVolumeAtlas"
-  | "intAtlasVolume"
-  | "uintAtlasVolume"
-  | "floatAtlasVolume"
-  | "intAtlasVolumeMip"
-  | "uintAtlasVolumeMip"
-  | "floatAtlasVolumeMip"
+  | AtlasVolumeShader
   | "wireframe"
   | "meshDepth"
   | "pointsDepth"
   | "projectedLineDepth";
+
+type AtlasVolumeShader =
+  `${"int" | "uint" | "float"}AtlasVolume${"" | "Mip"}${"" | "Debug"}`;
 
 type ShaderCode = {
   vertex: string;
@@ -124,41 +122,7 @@ export const shaderCode: Record<Shader, ShaderCode> = {
       ["ATLAS", "1"],
     ]),
   },
-  floatAtlasVolume: {
-    vertex: volumeVertexShader,
-    fragment: atlasVolumeFragmentShader,
-  },
-  intAtlasVolume: {
-    vertex: volumeVertexShader,
-    fragment: atlasVolumeFragmentShader,
-    fragmentDefines: new Map([["TEXTURE_DATA_TYPE_INT", "1"]]),
-  },
-  uintAtlasVolume: {
-    vertex: volumeVertexShader,
-    fragment: atlasVolumeFragmentShader,
-    fragmentDefines: new Map([["TEXTURE_DATA_TYPE_UINT", "1"]]),
-  },
-  floatAtlasVolumeMip: {
-    vertex: volumeVertexShader,
-    fragment: atlasVolumeFragmentShader,
-    fragmentDefines: new Map([["MIP", "1"]]),
-  },
-  intAtlasVolumeMip: {
-    vertex: volumeVertexShader,
-    fragment: atlasVolumeFragmentShader,
-    fragmentDefines: new Map([
-      ["TEXTURE_DATA_TYPE_INT", "1"],
-      ["MIP", "1"],
-    ]),
-  },
-  uintAtlasVolumeMip: {
-    vertex: volumeVertexShader,
-    fragment: atlasVolumeFragmentShader,
-    fragmentDefines: new Map([
-      ["TEXTURE_DATA_TYPE_UINT", "1"],
-      ["MIP", "1"],
-    ]),
-  },
+  ...atlasVolumeShaders(),
   meshDepth: {
     vertex: depthVertexShader,
     fragment: depthFragmentShader,
@@ -172,3 +136,29 @@ export const shaderCode: Record<Shader, ShaderCode> = {
     fragment: depthFragmentShader,
   },
 };
+
+// One program per data type, mode and whether debug modes are compiled in.
+function atlasVolumeShaders() {
+  const shaders = {} as Record<AtlasVolumeShader, ShaderCode>;
+  for (const [type, typeDefine] of [
+    ["int", "TEXTURE_DATA_TYPE_INT"],
+    ["uint", "TEXTURE_DATA_TYPE_UINT"],
+    ["float", undefined],
+  ] as const) {
+    for (const mip of [false, true]) {
+      for (const debug of [false, true]) {
+        const defines = new Map<string, string>();
+        if (typeDefine) defines.set(typeDefine, "1");
+        if (mip) defines.set("MIP", "1");
+        if (debug) defines.set("DEBUG", "1");
+        const name: AtlasVolumeShader = `${type}AtlasVolume${mip ? "Mip" : ""}${debug ? "Debug" : ""}`;
+        shaders[name] = {
+          vertex: volumeVertexShader,
+          fragment: atlasVolumeFragmentShader,
+          fragmentDefines: defines,
+        };
+      }
+    }
+  }
+  return shaders;
+}

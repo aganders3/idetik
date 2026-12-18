@@ -13,6 +13,24 @@ import { Box2 } from "../math/box2";
 import { Box3 } from "../math/box3";
 import { Logger } from "../utilities/logger";
 import { clamp } from "../utilities/clamp";
+import type { Camera } from "../objects/cameras/camera";
+import {
+  VolumeLodField,
+  clipWRange,
+  levelStartDepths,
+  volumeLodField,
+} from "./volume_lod";
+
+/** The LOD choice of the last mixed-LOD volume update. */
+export type VolumeLodState = {
+  /** The finest and coarsest LODs drawn; the coarsest is the fallback. */
+  lodMin: number;
+  lodMax: number;
+  bias: number;
+  /** `clipW` where each LOD from `lodMin` starts being wanted. */
+  starts: number[];
+  field: VolumeLodField;
+};
 
 /*
 Unique symbol used as a capability token to allow internal modules to update
@@ -36,6 +54,8 @@ export class ChunkStoreView {
   private mode_: "image" | "volume" | null = null;
   private lastViewBounds2D_: Box2 | null = null;
   private lastViewProjection_: mat4 | null = null;
+  private lastBufferHeight_ = 0;
+  private volumeLod_?: VolumeLodState;
 
   private lastSliceCoordW_?: number;
   private lastTCoord_?: number;
@@ -335,6 +355,168 @@ export class ChunkStoreView {
     this.lastTCoord_ = sliceCoords.t;
     this.lastCCoords_ = sliceCoords.c ? [...sliceCoords.c] : undefined;
     this.lastViewProjection_ = viewProjection;
+  }
+
+  /** The LOD choice of the last {@link updateChunksForVolumeLod}. */
+  public get volumeLod(): VolumeLodState | undefined {
+    return this.volumeLod_;
+  }
+
+  /**
+   * Marks chunks for a volume drawn with a LOD per region. Each LOD from the
+   * policy's `lod.min` to `lod.max` is wanted in a slab of depths, where its
+   * voxels are about a pixel times `2^bias`; its chunks that meet the view and
+   * that slab are marked, plus every chunk of the coarsest LOD as a fallback.
+   * The bias rises from the policy's until the chunks fit `budgetVoxels`.
+   */
+  public updateChunksForVolumeLod(
+    sliceCoords: SliceCoordinates,
+    camera: Camera,
+    bufferHeightPx: number,
+    budgetVoxels: number
+  ): void {
+    const viewProjection = camera.getViewProjection();
+    const changed =
+      this.policyChanged_ ||
+      this.hasViewProjectionChanged(viewProjection) ||
+      this.lastBufferHeight_ !== bufferHeightPx ||
+      this.lastTCoord_ !== sliceCoords.t ||
+      this.cCoordsChanged(sliceCoords.c);
+    if (!changed) return;
+
+    const timeIndex = this.timeIndex(sliceCoords.t);
+    if (!this.store_.hasChunksAtTime(timeIndex)) {
+      Logger.warn(
+        "ChunkStoreView",
+        "updateChunksForVolumeLod called with no chunks initialized"
+      );
+      this.mode_ = null;
+      this.chunkViewStates_.forEach(resetChunkViewState);
+      return;
+    }
+
+    const { min, max } = this.lodRange();
+    this.targetLOD_ = min;
+    this.chunkViewStates_.forEach(resetChunkViewState);
+
+    const channels = this.channelsOfInterest(sliceCoords.c);
+    const field = volumeLodField(camera, bufferHeightPx);
+    const frustum = camera.frustum;
+    const dims = this.store_.dimensions;
+
+    // Chunks of each LOD in view, with their range of depths.
+    const scales: number[] = [];
+    const inView: { x: number; y: number; z: number; lo: number }[][] = [];
+    const depthHi: number[][] = [];
+    const chunkVoxels: number[] = [];
+    for (let lod = min; lod <= max; lod++) {
+      const axes = [dims.x.lods[lod], dims.y.lods[lod], dims.z?.lods[lod]];
+      scales.push(Math.min(...axes.map((a) => a?.scale ?? Infinity)));
+      const shape = this.store_.chunkShape(lod);
+      chunkVoxels.push(shape.x * shape.y * shape.z);
+      const grid = this.store_.getChunkCounts(lod);
+      const chunks: (typeof inView)[number] = [];
+      const his: number[] = [];
+      const shapeOf = [shape.x, shape.y, shape.z];
+      const boxMin = vec3.create();
+      const boxMax = vec3.create();
+      for (let z = 0; z < grid.z; z++) {
+        for (let y = 0; y < grid.y; y++) {
+          for (let x = 0; x < grid.x; x++) {
+            [x, y, z].forEach((i, a) => {
+              const d = axes[a];
+              if (!d) {
+                boxMin[a] = 0;
+                boxMax[a] = 1;
+                return;
+              }
+              const start = i * shapeOf[a];
+              const end = Math.min(start + shapeOf[a], d.size);
+              boxMin[a] = d.translation + start * d.scale;
+              boxMax[a] = d.translation + end * d.scale;
+            });
+            if (!frustum.intersectsWithBox3(new Box3(boxMin, boxMax))) {
+              continue;
+            }
+            const [lo, hi] = clipWRange(field, boxMin, boxMax);
+            chunks.push({ x, y, z, lo });
+            his.push(hi);
+          }
+        }
+      }
+      inView.push(chunks);
+      depthHi.push(his);
+    }
+
+    const levels = max - min + 1;
+    const coarsest = levels - 1;
+    const coarsestGrid = this.store_.getChunkCounts(max);
+    const coarsestVoxels =
+      coarsestGrid.x * coarsestGrid.y * coarsestGrid.z * chunkVoxels[coarsest];
+    const inBand = (i: number, j: number, starts: number[]) =>
+      inView[i][j].lo < (starts[i + 1] ?? Infinity) &&
+      depthHi[i][j] >= starts[i];
+
+    let bias = this.policy_.lod.bias;
+    let starts = levelStartDepths(field, scales, bias);
+    for (let step = 0; step < 32; step++) {
+      starts = levelStartDepths(field, scales, bias);
+      let voxels = coarsestVoxels;
+      for (let i = 0; i < coarsest; i++) {
+        for (let j = 0; j < inView[i].length; j++) {
+          if (inBand(i, j, starts)) voxels += chunkVoxels[i];
+        }
+      }
+      if (voxels * channels.length <= budgetVoxels) break;
+      bias += 0.5;
+    }
+
+    const mark = (chunk: Chunk, orderKey: number) => {
+      const priority = this.computePriority(
+        chunk.lod === max,
+        true,
+        true,
+        false,
+        true
+      );
+      if (priority === null) return;
+      this.chunkViewStates_.set(chunk, {
+        visible: true,
+        prefetch: false,
+        priority,
+        orderKey,
+      });
+    };
+    // Nearer chunks first.
+    for (let i = 0; i < coarsest; i++) {
+      inView[i].forEach((chunk, j) => {
+        if (!inBand(i, j, starts)) return;
+        for (const c of channels) {
+          mark(
+            this.store_.getChunk(
+              min + i,
+              timeIndex,
+              c,
+              chunk.z,
+              chunk.y,
+              chunk.x
+            ),
+            chunk.lo
+          );
+        }
+      });
+    }
+    this.iterateAllChunksAtLod(timeIndex, max, channels, (chunk) =>
+      mark(chunk, 0)
+    );
+
+    this.volumeLod_ = { lodMin: min, lodMax: max, bias, starts, field };
+    this.policyChanged_ = false;
+    this.mode_ = "volume";
+    this.lastTCoord_ = sliceCoords.t;
+    this.lastCCoords_ = sliceCoords.c ? [...sliceCoords.c] : undefined;
+    this.lastViewProjection_ = viewProjection;
+    this.lastBufferHeight_ = bufferHeightPx;
   }
 
   public hasCompleteVisibleLOD(): boolean {

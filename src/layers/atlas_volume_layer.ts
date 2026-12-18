@@ -8,7 +8,12 @@ import {
   AtlasVolumeRenderable,
 } from "../objects/renderable/atlas_volume_renderable";
 import type { IdetikContext } from "../idetik";
-import { ChunkStoreView, INTERNAL_POLICY_KEY } from "../data/chunk_store_view";
+import {
+  ChunkStoreView,
+  INTERNAL_POLICY_KEY,
+  VolumeLodState,
+} from "../data/chunk_store_view";
+import type { ChunkManager } from "../data/chunk_manager";
 import {
   createExplorationPolicy,
   ImageSourcePolicy,
@@ -21,6 +26,21 @@ import {
 import type { VolumeLayerProps } from "./volume_layer";
 
 const INTERACTIVE_STEP_SIZE_SCALE = 2.0;
+// Share of the memory limit the volume's chunks may plan to use.
+const VOLUME_BUDGET_FRACTION = 0.8;
+
+/**
+ * Debug views of {@link AtlasVolumeLayer}: `"lod"` colours each sample by the
+ * LOD it used, `"fallback"` marks in red samples that fell back to a coarser
+ * LOD than wanted, `"chunks"` outlines the chunks rays pass through.
+ */
+export type AtlasVolumeDebugMode = "none" | "lod" | "fallback" | "chunks";
+const DEBUG_MODES: AtlasVolumeDebugMode[] = [
+  "none",
+  "lod",
+  "fallback",
+  "chunks",
+];
 
 /**
  * An experimental volume layer that draws the whole volume in one pass.
@@ -29,8 +49,14 @@ const INTERACTIVE_STEP_SIZE_SCALE = 2.0;
  * one box and marches each ray once through every resident chunk, looking
  * chunks up in a table of chunk atlas slots. So drawing costs the same for
  * any number of chunks, rays stop early across the whole volume, and steps
- * do not restart at chunk boundaries. Where a chunk of the policy's
- * `lod.min` is missing the ray samples the fallback LOD.
+ * do not restart at chunk boundaries.
+ *
+ * Each region is drawn at the LOD whose voxels are about a pixel times
+ * `2^bias` at its depth, between the policy's `lod.min` and `lod.max`; the
+ * bias rises from the policy's until the chunks fit 80% of the memory limit.
+ * Rays step farther in coarser regions. Where a chunk isn't resident yet,
+ * the ray samples the next coarser LOD that is, and the whole of `lod.max`
+ * stays resident as the last fallback.
  *
  * Requires `chunkAtlas: true` on {@link Idetik}. Up to 8 visible channels.
  *
@@ -66,6 +92,9 @@ export class AtlasVolumeLayer extends Layer implements ChannelsEnabled {
    */
   public attenuation = 0;
 
+  /** A debug view of LODs and chunks. Defaults to `"none"`. */
+  public debugMode: AtlasVolumeDebugMode = "none";
+
   protected override requiresSceneDepth_ = true;
 
   private readonly source_: ChunkSource;
@@ -77,7 +106,8 @@ export class AtlasVolumeLayer extends Layer implements ChannelsEnabled {
     chunk: Chunk;
     atlasSlot: Chunk["atlasSlot"];
   }[] = [];
-  private renderedLod_?: number;
+  private renderedLod_?: VolumeLodState;
+  private chunkManager_?: ChunkManager;
   private policy_: ImageSourcePolicy;
   private chunkStoreView_?: ChunkStoreView;
   private channelProps_?: ChannelProps[];
@@ -95,7 +125,7 @@ export class AtlasVolumeLayer extends Layer implements ChannelsEnabled {
     this.setState("initialized");
   }
 
-  /** Sets the streaming policy; the volume renders its `lod.min`. */
+  /** Sets the streaming policy, which bounds the LODs drawn. */
   public set imageSourcePolicy(newPolicy: ImageSourcePolicy) {
     if (this.policy_ === newPolicy) return;
     this.policy_ = newPolicy;
@@ -147,6 +177,7 @@ export class AtlasVolumeLayer extends Layer implements ChannelsEnabled {
       this.channelProps_,
       this.chunkStoreView_.channelCount
     );
+    this.chunkManager_ = context.chunkManager;
   }
 
   /** @hidden */
@@ -170,9 +201,14 @@ export class AtlasVolumeLayer extends Layer implements ChannelsEnabled {
     const view = this.chunkStoreView_;
     if (!viewport || !view) return false;
 
-    view.updateChunksForVolume(
+    const budgetVoxels =
+      (this.chunkManager_!.memoryLimitBytes * VOLUME_BUDGET_FRACTION) /
+      this.source_.loader.getBytesPerElement();
+    view.updateChunksForVolumeLod(
       this.sliceCoords_,
-      viewport.camera.getViewProjection()
+      viewport.camera,
+      viewport.getBufferRect().height,
+      budgetVoxels
     );
     if (this.state !== "ready") this.setState("ready");
 
@@ -186,6 +222,7 @@ export class AtlasVolumeLayer extends Layer implements ChannelsEnabled {
     this.volume_.mode = this.mode;
     const appearance = [
       this.mode,
+      this.debugMode,
       this.attenuation,
       this.debugShowDegenerateRays,
       this.relativeStepSize,
@@ -200,7 +237,8 @@ export class AtlasVolumeLayer extends Layer implements ChannelsEnabled {
 
   private updateChunks(view: ChunkStoreView): boolean {
     const chunks = view.getChunksToRender();
-    const lod = view.currentLOD;
+    const lod = view.volumeLod;
+    if (!lod) return false;
     const changed =
       lod !== this.renderedLod_ ||
       chunks.length !== this.renderedChunks_.length ||
@@ -211,19 +249,18 @@ export class AtlasVolumeLayer extends Layer implements ChannelsEnabled {
       );
     if (!changed) return false;
 
-    const store = view.store;
-    const volume = levelFor(store, lod);
-    let fallbackLod: number | undefined;
-    for (const chunk of chunks) {
-      if (chunk.lod !== lod)
-        fallbackLod = Math.max(fallbackLod ?? 0, chunk.lod);
+    const levels: AtlasVolumeLevel[] = [];
+    for (let i = lod.lodMin; i <= lod.lodMax; i++) {
+      levels.push(levelFor(view.store, i));
     }
-    const fallback =
-      fallbackLod === undefined ? undefined : levelFor(store, fallbackLod);
-    this.volume_.setChunks(chunks, volume, fallback);
+    this.volume_.setChunks(chunks, levels, {
+      starts: lod.starts,
+      eye: [...lod.field.eye],
+      dir: [...lod.field.dir],
+    });
 
-    if (lod !== this.renderedLod_) {
-      const { size, scale, translation } = volume;
+    if (lod.lodMin !== this.renderedLod_?.lodMin) {
+      const { size, scale, translation } = levels[0];
       this.volume_.transform.setScale([
         size.x * scale.x,
         size.y * scale.y,
@@ -253,6 +290,7 @@ export class AtlasVolumeLayer extends Layer implements ChannelsEnabled {
       u_opacityMultiplier: this.opacityMultiplier,
       u_earlyTerminationAlpha: this.earlyTerminationAlpha,
       u_attenuation: this.attenuation,
+      u_debugMode: DEBUG_MODES.indexOf(this.debugMode),
     };
   }
 }

@@ -1,6 +1,17 @@
 import { Logger } from "../utilities/logger";
 import { mat4, vec2, vec3 } from "gl-matrix";
 
+const constantUniformValues = new WeakSet<object>();
+
+/**
+ * Marks an array uniform value as never mutated, so a program skips
+ * re-uploading it when it is set again with the same array.
+ */
+export function markConstantUniform<T extends object>(value: T): T {
+  constantUniformValues.add(value);
+  return value;
+}
+
 export class WebGLShaderProgram {
   private readonly gl_: WebGL2RenderingContext;
   private readonly program_: WebGLProgram;
@@ -8,6 +19,7 @@ export class WebGLShaderProgram {
     string,
     [WebGLUniformLocation, WebGLActiveInfo]
   > = new Map();
+  private readonly lastConstantValues_ = new Map<string, unknown>();
 
   constructor(
     gl: WebGL2RenderingContext,
@@ -40,6 +52,12 @@ export class WebGLShaderProgram {
     const [location, info] = this.uniformInfo_.get(name) ?? [];
     if (!location || !info) {
       throw new Error(`Uniform "${name}" not found in shader program`);
+    }
+    if (typeof value === "object" && constantUniformValues.has(value!)) {
+      if (this.lastConstantValues_.get(name) === value) return;
+      this.lastConstantValues_.set(name, value);
+    } else {
+      this.lastConstantValues_.delete(name);
     }
     const type = info.type as SupportedUniformType;
     switch (type) {

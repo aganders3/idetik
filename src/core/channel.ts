@@ -9,8 +9,15 @@ const MAX_CHANNELS = 32;
  * An intensity color map. Treat it as immutable; replace the object to change it.
  */
 export type ColorMapProps = {
-  /** Exactly 48 evenly spaced sRGB colors, from lowest to highest intensity. */
+  /** Exactly 48 evenly spaced sRGB colors, from lowest to highest intensity. Alpha is ignored. */
   readonly colors: readonly ColorLike[];
+  /**
+   * Exactly 48 evenly spaced opacities in `[0, 1]`, matching `colors`, e.g.
+   * from {@link taperedWindow}. Values outside the contrast limits take the
+   * end opacities. Defaults to none: images are opaque and volumes ramp
+   * opacity with intensity.
+   */
+  readonly opacity?: readonly number[];
 };
 
 export type Channel = {
@@ -59,7 +66,7 @@ export function validateChannel(
   emission ??= 1;
   emission = Number.isFinite(emission) ? Math.max(emission, 0) : 1;
 
-  if (colorMap !== undefined) getColorMapColors(colorMap);
+  if (colorMap !== undefined) getColorMapEntries(colorMap);
 
   if (texture !== null) {
     contrastLimits = validateContrastLimits(contrastLimits, texture);
@@ -119,18 +126,93 @@ function validateContrastLimits(
   return contrastLimits;
 }
 
-const colorMapColors = new WeakMap<ColorMapProps, number[]>();
+const colorMapEntries = new WeakMap<ColorMapProps, number[]>();
 
-export function getColorMapColors(colorMap: ColorMapProps): number[] {
-  let colors = colorMapColors.get(colorMap);
-  if (!colors) {
-    if (colorMap.colors.length !== 48) {
+/** Returns the color map's 48 entries as flattened sRGB colors and opacities. */
+export function getColorMapEntries(colorMap: ColorMapProps): number[] {
+  let entries = colorMapEntries.get(colorMap);
+  if (!entries) {
+    const { colors, opacity } = colorMap;
+    if (colors.length !== 48) {
       throw new Error("Color maps must contain exactly 48 colors.");
     }
-    colors = colorMap.colors.flatMap((color) => Color.from(color).rgb);
-    colorMapColors.set(colorMap, colors);
+    if (opacity !== undefined && opacity.length !== 48) {
+      throw new Error("Color map opacity must contain exactly 48 values.");
+    }
+    entries = colors.flatMap((color, i) => [
+      ...Color.from(color).rgb,
+      clamp(opacity?.[i] ?? 1, 0, 1),
+    ]);
+    colorMapEntries.set(colorMap, entries);
   }
-  return colors;
+  return entries;
+}
+
+const colorMapIds = new WeakMap<ColorMapProps, number>();
+let nextColorMapId = 0;
+const packedColorMaps = new Map<string, Float32Array>();
+
+/**
+ * Packs the color maps' entries into one array that is shared and never
+ * mutated while the same color maps are packed again, so renderers can skip
+ * re-uploading it. Entries for missing color maps are zero.
+ */
+export function packColorMaps(
+  colorMaps: readonly (ColorMapProps | undefined)[]
+): Float32Array {
+  const key = colorMaps
+    .map((colorMap) => {
+      if (colorMap === undefined) return "";
+      let id = colorMapIds.get(colorMap);
+      if (id === undefined) {
+        id = nextColorMapId++;
+        colorMapIds.set(colorMap, id);
+      }
+      return id;
+    })
+    .join(",");
+  let packed = packedColorMaps.get(key);
+  if (!packed) {
+    packed = new Float32Array(colorMaps.length * 48 * 4);
+    colorMaps.forEach((colorMap, i) => {
+      if (colorMap) packed!.set(getColorMapEntries(colorMap), i * 48 * 4);
+    });
+    if (packedColorMaps.size >= 64) packedColorMaps.clear();
+    packedColorMaps.set(key, packed);
+  }
+  return packed;
+}
+
+/** Options for {@link taperedWindow}. */
+export type TaperedWindowOptions = {
+  /** Fraction of the window, in `[0, 0.5]`, over which each edge ramps. Defaults to `0.3`. */
+  taper?: number;
+  /** Exponent applied to the ramps; above `1` sharpens the edges. Defaults to `1`. */
+  gamma?: number;
+};
+
+/**
+ * Returns {@link ColorMapProps.opacity} that is zero at both contrast limits
+ * and outside them, ramping up over the first `taper` of the window and down
+ * over the last, so only values inside the window are drawn.
+ *
+ * @example
+ * ```ts
+ * layer.setChannelProps([{
+ *   contrastLimits: [mean - 2.1 * sd, mean - 0.43 * sd],
+ *   colorMap: { ...ColorMapPreset.viridis, opacity: taperedWindow() },
+ * }]);
+ * ```
+ */
+export function taperedWindow({
+  taper = 0.3,
+  gamma = 1,
+}: TaperedWindowOptions = {}): number[] {
+  const ramp = clamp(taper, 1e-3, 0.5);
+  return Array.from({ length: 48 }, (_, i) => {
+    const x = i / 47;
+    return Math.min(1, x / ramp, (1 - x) / ramp) ** gamma;
+  });
 }
 
 // 48 evenly spaced colors from each of matplotlib's 256-entry tables:

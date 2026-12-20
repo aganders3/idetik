@@ -4,10 +4,11 @@ import { Texture } from "../../objects/textures/texture";
 import {
   Channel,
   ChannelProps,
-  getColorMapColors,
+  packColorMaps,
   validateChannel,
   validateChannels,
 } from "../../core/channel";
+import { markConstantUniform } from "../../renderers/webgl_shader_program";
 import { mat4, vec3 } from "gl-matrix";
 import { Shader } from "../../renderers/shaders";
 
@@ -28,7 +29,8 @@ export type ImageRenderableProps = {
 type UniformValues = {
   u_color: vec3;
   u_hasColorMap: number;
-  "u_colorMap[0]"?: number[];
+  u_hasOpacityMap: number;
+  "u_colorMap[0]"?: Float32Array;
   u_imageSampler: number;
   Opacity: number;
   u_emission: number;
@@ -129,7 +131,10 @@ export class ImageRenderable extends RenderableObject {
       u_imageSampler: 0,
       u_color: color.rgb,
       u_hasColorMap: Number(colorMap !== undefined),
-      ...(colorMap && { "u_colorMap[0]": getColorMapColors(colorMap) }),
+      u_hasOpacityMap: Number(colorMap?.opacity !== undefined),
+      ...(colorMap && {
+        "u_colorMap[0]": markConstantUniform(packColorMaps([colorMap])),
+      }),
       u_valueOffset: -contrastLimits[0],
       u_valueScale: 1 / (contrastLimits[1] - contrastLimits[0]),
       Opacity: opacity,

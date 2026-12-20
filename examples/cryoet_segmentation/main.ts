@@ -13,6 +13,7 @@ import {
   Viewport,
   VolumeLayer,
   createExplorationPolicy,
+  taperedWindow,
 } from "idetik";
 
 // A simulated CryoET tomogram with membrane, microtubule and actin
@@ -44,7 +45,7 @@ const height = yLod.size * yLod.scale;
 const depth = zLod.size * zLod.scale;
 
 const channelProps2d = [{ contrastLimits: [-0.71, -0.26] as [number, number] }];
-const channelProps3d = [{ contrastLimits: [-0.65, -0.4] as [number, number] }];
+const contrastLimits3d: [number, number] = [-0.9, -0.6];
 
 // === 2D: an XY slice with the labels on top ===
 const zMid = Math.floor(zLod.size / 2);
@@ -84,11 +85,8 @@ const volume = new VolumeLayer({
   source: tomogram,
   sliceCoords: {},
   policy: createExplorationPolicy({ lod: { min: 1, max: 1 } }),
-  // Hidden at first: ice is the bright part of the tomogram, so it fills the
-  // volume rendering and hides the protein.
-  channelProps: [{ ...channelProps3d[0], visible: false }],
 });
-volume.opacityMultiplier = 0.002;
+volume.opacityMultiplier = 0.01;
 const meshes = classes.map(
   (c) =>
     new MeshLayer({
@@ -134,10 +132,14 @@ gui
     }
   });
 
+const WHITE = Array<string>(48).fill("#ffffff");
 const volumeState = {
-  visible: false,
-  contrastMin: channelProps3d[0].contrastLimits[0],
-  contrastMax: channelProps3d[0].contrastLimits[1],
+  visible: true,
+  window: true,
+  taper: 0.3,
+  gamma: 1,
+  contrastMin: contrastLimits3d[0],
+  contrastMax: contrastLimits3d[1],
   // Slider in [0, 1] mapped logarithmically to an opacity multiplier in [1e-4, 1].
   get opacity() {
     return (Math.log10(volume.opacityMultiplier) + 4) / 4;
@@ -147,21 +149,43 @@ const volumeState = {
   },
 };
 function updateVolume() {
-  const { visible, contrastMin, contrastMax } = volumeState;
+  const { visible, contrastMin, contrastMax, window, taper, gamma } =
+    volumeState;
   if (contrastMin >= contrastMax) return;
   volume.setChannelProps([
-    { visible, contrastLimits: [contrastMin, contrastMax] },
+    {
+      visible,
+      contrastLimits: [contrastMin, contrastMax],
+      // Draws only values inside the contrast limits, fading at both ends,
+      // instead of ramping opacity up through the bright ice.
+      colorMap: window
+        ? { colors: WHITE, opacity: taperedWindow({ taper, gamma }) }
+        : undefined,
+    },
   ]);
 }
+updateVolume();
 const volumeFolder = gui.addFolder("Volume");
 volumeFolder.add(volumeState, "visible").name("Show").onChange(updateVolume);
 volumeFolder
-  .add(volumeState, "contrastMin", -0.9, -0.08, 0.01)
+  .add(volumeState, "contrastMin", -1.2, -0.08, 0.01)
   .name("Contrast min")
   .onChange(updateVolume);
 volumeFolder
-  .add(volumeState, "contrastMax", -0.9, -0.08, 0.01)
+  .add(volumeState, "contrastMax", -1.2, -0.08, 0.01)
   .name("Contrast max")
+  .onChange(updateVolume);
+volumeFolder
+  .add(volumeState, "window")
+  .name("Tapered window")
+  .onChange(updateVolume);
+volumeFolder
+  .add(volumeState, "taper", 0, 0.5, 0.01)
+  .name("Window taper")
+  .onChange(updateVolume);
+volumeFolder
+  .add(volumeState, "gamma", 0.25, 4, 0.05)
+  .name("Window gamma")
   .onChange(updateVolume);
 volumeFolder
   .add(volumeState, "opacity", 0, 1, 0.01)

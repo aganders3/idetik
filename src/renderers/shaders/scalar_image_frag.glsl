@@ -17,7 +17,8 @@ uniform mediump sampler3D u_imageSampler;
 
 uniform vec3 u_color;
 uniform bool u_hasColorMap;
-uniform vec3 u_colorMap[48];
+uniform bool u_hasOpacityMap;
+uniform vec4 u_colorMap[48];
 uniform float u_valueOffset;
 uniform float u_valueScale;
 uniform float u_opacity;
@@ -35,11 +36,15 @@ void main() {
     if (u_hasColorMap) {
         float x = clamp(value, 0.0, 1.0) * 47.0;
         int i = min(int(x), 46);
-        fragColor.rgb = mix(
-            srgbToLinear(u_colorMap[i]),
-            srgbToLinear(u_colorMap[i + 1]),
+        vec4 lo = u_colorMap[i];
+        vec4 hi = u_colorMap[i + 1];
+        vec4 entry = mix(
+            vec4(srgbToLinear(lo.rgb), lo.a),
+            vec4(srgbToLinear(hi.rgb), hi.a),
             x - float(i)
         );
+        fragColor.rgb = entry.rgb;
+        if (u_hasOpacityMap) fragColor.a *= entry.a;
     }
 
     fragColor.rgb *= u_emission;

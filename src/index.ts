@@ -83,8 +83,12 @@ export type {
   PriorityCategory,
 } from "./core/image_source_policy";
 
-export { ColorMapPreset } from "./core/channel";
-export type { ChannelProps, ColorMapProps } from "./core/channel";
+export { ColorMapPreset, taperedWindow } from "./core/channel";
+export type {
+  ChannelProps,
+  ColorMapProps,
+  TaperedWindowOptions,
+} from "./core/channel";
 export type { LayerState } from "./core/layer";
 export type { CaptureFrameBlobOptions, IdetikProps, Overlay } from "./idetik";
 export type { BloomSettings, RendererSettings } from "./core/renderer";

@@ -49,7 +49,8 @@ uniform vec4 u_channelOpacity;
 uniform vec4 u_channelEmission;
 uniform vec3 u_color[4];
 uniform vec4 u_hasColorMap;
-uniform vec3 u_colorMap[4 * 48];
+uniform vec4 u_hasOpacityMap;
+uniform vec4 u_colorMap[4 * 48];
 
 // Optionally terminate rays at some predetermined scene depth
 uniform bool u_hasSceneDepth;
@@ -165,18 +166,23 @@ void main() {
         for (int ch = 0; ch < 4; ch++) {
             if (!bool(u_visible[ch]) || sampleValues[ch] == 0.0) continue;
             sampleColor = linearColors[ch];
+            float opacity = sampleValues[ch];
 
             if (bool(u_hasColorMap[ch])) {
                 float x = clamp(sampleValues[ch], 0.0, 1.0) * 47.0;
                 int i = min(int(x), 46);
-                sampleColor = mix(
-                    srgbToLinear(u_colorMap[ch * 48 + i]),
-                    srgbToLinear(u_colorMap[ch * 48 + i + 1]),
+                vec4 lo = u_colorMap[ch * 48 + i];
+                vec4 hi = u_colorMap[ch * 48 + i + 1];
+                vec4 entry = mix(
+                    vec4(srgbToLinear(lo.rgb), lo.a),
+                    vec4(srgbToLinear(hi.rgb), hi.a),
                     x - float(i)
                 );
+                sampleColor = entry.rgb;
+                if (bool(u_hasOpacityMap[ch])) opacity = entry.a;
             }
 
-            sampleAlpha = clamp(sampleValues[ch] * intensityScale * u_channelOpacity[ch], 0.0, 1.0);
+            sampleAlpha = clamp(opacity * intensityScale * u_channelOpacity[ch], 0.0, 1.0);
             blendedSampleAlpha = (1.0 - accumulatedColor.a) * sampleAlpha;
 
             // Front-to-back compositing

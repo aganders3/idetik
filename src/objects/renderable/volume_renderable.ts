@@ -5,10 +5,12 @@ import { type Texture, TextureDataType } from "../textures/texture";
 import {
   Channel,
   ChannelProps,
-  getColorMapColors,
+  ColorMapProps,
+  packColorMaps,
   validateChannel,
   validateChannels,
 } from "../../core/channel";
+import { markConstantUniform } from "../../renderers/webgl_shader_program";
 import { vec3 } from "gl-matrix";
 import type { Chunk } from "../../data/chunk";
 
@@ -43,7 +45,6 @@ export class VolumeRenderable extends RenderableObject {
 
   private channels_: Required<Channel>[];
   private loadedChannels_: Set<number> = new Set();
-  private readonly colorMaps_: number[] = new Array(4 * 48 * 3).fill(0);
 
   private readonly channelToTextureIndex_: Map<number, number> = new Map();
 
@@ -132,7 +133,10 @@ export class VolumeRenderable extends RenderableObject {
    * and visibility uniforms for up to 4 loaded channels plus the voxel
    * scale.
    */
-  public override getUniforms(): Record<string, number[] | number> {
+  public override getUniforms(): Record<
+    string,
+    number[] | Float32Array | number
+  > {
     const loadedAndVisibleTextures = [0, 0, 0, 0];
     // prettier-ignore
     const colors = [
@@ -142,6 +146,8 @@ export class VolumeRenderable extends RenderableObject {
       1, 1, 1,
     ]
     const hasColorMap = [0, 0, 0, 0];
+    const colorMaps: (ColorMapProps | undefined)[] = [];
+    const hasOpacityMap = [0, 0, 0, 0];
     const valueOffset = [0, 0, 0, 0];
     const valueScale = [1, 1, 1, 1];
     const channelOpacity = [1, 1, 1, 1];
@@ -168,11 +174,9 @@ export class VolumeRenderable extends RenderableObject {
       colors[k * 3 + 1] = g;
       colors[k * 3 + 2] = b;
       if (channel.colorMap !== undefined) {
-        const mapColors = getColorMapColors(channel.colorMap);
-        for (let j = 0; j < mapColors.length; j++) {
-          this.colorMaps_[k * mapColors.length + j] = mapColors[j];
-        }
+        colorMaps[k] = channel.colorMap;
         hasColorMap[k] = 1;
+        hasOpacityMap[k] = Number(channel.colorMap.opacity !== undefined);
       }
 
       samplerUniforms.push(textureIndex);
@@ -185,7 +189,9 @@ export class VolumeRenderable extends RenderableObject {
       channelEmission[k] = channel.emission;
     }
 
-    return samplerUniforms.reduce<Record<string, number[] | number>>(
+    return samplerUniforms.reduce<
+      Record<string, number[] | Float32Array | number>
+    >(
       (uniforms, textureIndex, i) => {
         uniforms[`u_channel${i}Sampler`] = textureIndex;
         return uniforms;
@@ -194,7 +200,12 @@ export class VolumeRenderable extends RenderableObject {
         u_visible: loadedAndVisibleTextures,
         "u_color[0]": colors,
         u_hasColorMap: hasColorMap,
-        ...(hasColorMap.includes(1) && { "u_colorMap[0]": this.colorMaps_ }),
+        u_hasOpacityMap: hasOpacityMap,
+        ...(hasColorMap.includes(1) && {
+          "u_colorMap[0]": markConstantUniform(
+            packColorMaps([0, 1, 2, 3].map((k) => colorMaps[k]))
+          ),
+        }),
         u_valueOffset: valueOffset,
         u_valueScale: valueScale,
         u_channelOpacity: channelOpacity,

@@ -102,7 +102,8 @@ const FLUORESCENCE: Record<string, Fluorescence> = {
 // Rays without a clear feature fall back to an average with the slow density
 // variation removed, and take their tint from salience alone
 type Preset = Partial<VolumeLayer["synthetic"]> & {
-  window?: { dense: number; background: number; clip: number };
+  window?: { dense?: number; background?: number; clip?: number };
+  noiseScale?: number;
 };
 const AVERAGED: Preset = {
   flatten: 1,
@@ -110,7 +111,7 @@ const AVERAGED: Preset = {
   spreadGain: 1.5,
   tintSharpness: 1.5,
   depthContrast: 2.5,
-  window: { dense: 2.8, background: 1, clip: 6 },
+  window: { clip: 6 },
 };
 const PRESETS: Record<string, Preset> = {
   "Human NPC1-deficient cells (10456)": {
@@ -118,8 +119,13 @@ const PRESETS: Record<string, Preset> = {
     floor: 2e-9,
     spreadGain: 2,
   },
-  // Averaging makes these vesicles harsher
-  "Mouse synaptic vesicles (10453)": {},
+  // Averaging makes these vesicles harsher. The background is so clean that
+  // faint grains in it would count as features at the measured noise level.
+  "Mouse synaptic vesicles (10453)": {
+    noiseScale: 4,
+    tintSharpness: 1.5,
+    depthContrast: 2.5,
+  },
   // Too crowded to project whole, so only a thin slab is in focus
   "Mouse brain lift-out (10510)": {
     focus: 0.6,
@@ -140,9 +146,11 @@ const [path, megavoxels] = fluorescence
   ? [fluorescence.url, fluorescence.megavoxels]
   : (TOMOGRAMS[name] ?? TOMOGRAMS[DEFAULT_TOMOGRAM]);
 const url = q.get("url") ?? path;
-const { window: presetWindow, ...preset } = fluorescence
-  ? {}
-  : (PRESETS[name] ?? AVERAGED);
+const {
+  window: presetWindow,
+  noiseScale = 1,
+  ...preset
+}: Preset = fluorescence ? {} : (PRESETS[name] ?? AVERAGED);
 // Dense material is dark in a tomogram and bright in fluorescence
 const sign = fluorescence ? 1 : -1;
 // Phones draw fewer pixels to keep the ray march fast
@@ -229,7 +237,9 @@ const sigma: [number, number, number, number] = [
 ];
 const { median, sd } = robustSd(level0.data);
 const sortedSample = level0.data.slice().sort();
-const brightest = sortedSample[Math.floor(0.999 * (sortedSample.length - 1))];
+const quantile = (f: number) =>
+  sortedSample[Math.floor(f * (sortedSample.length - 1))];
+const brightest = quantile(0.999);
 
 const tomogram = await OmeZarrImageSource.fromHttp({
   url,
@@ -245,10 +255,14 @@ const depth = zLod.size * zLod.scale;
 // whole display range and every ray that crosses one
 // Fluorescence has a long bright tail instead, so its window runs from the
 // background up to the brightest part of the sample
+// Sparse objects on a clean background reach many deviations, so the window
+// widens to hold all but the densest 3% of a tomogram
 const DENSE_SD = fluorescence
   ? Math.max(Math.round((brightest - median) / sd), 4)
-  : (presetWindow?.dense ?? 2.8);
-const CLIP_SD = fluorescence ? 2 * DENSE_SD : (presetWindow?.clip ?? 3.2);
+  : (presetWindow?.dense ?? Math.max((median - quantile(0.03)) / sd, 2.8));
+const CLIP_SD = fluorescence
+  ? 2 * DENSE_SD
+  : Math.max(presetWindow?.clip ?? 3.2, 1.15 * DENSE_SD);
 const BACKGROUND_SD = fluorescence ? 0 : (presetWindow?.background ?? 1);
 // The window's ends, the first being the side dense material is on
 const windowLimits = (dense: number, background: number) => {
@@ -280,7 +294,7 @@ volume.projection = "synthetic";
 Object.assign(volume.synthetic, {
   sign,
   invert: !fluorescence,
-  sigma,
+  sigma: sigma.map((v) => v * noiseScale) as typeof sigma,
   gamma: 0.8,
   clip: [median - CLIP_SD * sd, median + CLIP_SD * sd],
   baseline: median,
@@ -359,7 +373,7 @@ const view = {
   rock: false,
   rockAngle: 18,
   rockPeriod: 4,
-  noiseScale: 1,
+  noiseScale,
   background: BACKGROUND_SD,
   dense: DENSE_SD,
   clip: CLIP_SD,

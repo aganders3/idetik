@@ -395,6 +395,39 @@ const applyLimits = () => {
 applyLimits();
 
 const changed = () => volume.invalidateProjection();
+
+// Contamination is far denser than the rest of its own tomogram, so the mask
+// starts at a multiple of the densest 1%. That needs the whole volume, read
+// from the coarsest level and blurred like the level the mask samples.
+const mask = { on: false, multiple: 1.5, dense: 0 };
+const applyMask = async () => {
+  if (mask.on && !mask.dense) mask.dense = await (measured ??= measureDense());
+  volume.synthetic.maskDensity = mask.on ? mask.multiple * mask.dense : 0;
+  changed();
+};
+let measured: Promise<number> | undefined;
+const measureDense = async () => {
+  const coarse = await open(root.resolve("2"), { kind: "array" });
+  const whole = await zarr.get(coarse);
+  const [nz, ny, nx] = whole.shape;
+  let level: Level = {
+    data: Float32Array.from(whole.data as ArrayLike<number>),
+    nx,
+    ny,
+    nz,
+  };
+  for (let i = 0; i < lod; i++) level = halve(level);
+  // Specimen edges can be dense all along a side, so a border is left out
+  const [mx, my] = [level.nx >> 4, level.ny >> 4];
+  const sorted = level.data
+    .filter((_, i) => {
+      const px = i % level.nx;
+      const py = Math.floor(i / level.nx) % level.ny;
+      return px >= mx && px < level.nx - mx && py >= my && py < level.ny - my;
+    })
+    .sort();
+  return median - sorted[Math.floor(0.01 * (sorted.length - 1))];
+};
 const gui = new GUI({ title: "Synthetic projection" });
 gui
   .add(view, "tomogram", [
@@ -461,6 +494,18 @@ gui
     changed();
   });
 gui.add(s, "flatten", 0, 1, 0.05).onChange(changed);
+if (!fluorescence) {
+  const maskGui = gui.addFolder("Contamination mask");
+  maskGui.add(mask, "on").onChange(applyMask);
+  maskGui
+    .add(mask, "multiple", 1, 5, 0.1)
+    .name("times densest 1%")
+    .onChange(applyMask);
+  maskGui
+    .add(s, "maskRadius", 0, 16, 0.5)
+    .name("reach (voxels)")
+    .onChange(changed);
+}
 const averaging = { floor: Math.log10(s.floor) };
 gui
   .add(averaging, "floor", -10, -6, 0.1)
@@ -522,6 +567,8 @@ requestAnimationFrame(animate);
 Object.assign(globalThis, {
   stats: { sigma, median, sd },
   volume,
+  mask,
+  applyMask,
   controls,
   idetik,
 });

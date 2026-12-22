@@ -72,13 +72,24 @@ export type SyntheticProjection = {
    * makes neighbouring rays agree on a depth. `0` turns it off.
    */
   smoothRadius: number;
-  /** Data value of empty background, which `flatten` and `spreadGain` keep. */
+  /**
+   * Data value of empty background, which `flatten` and `spreadGain` keep and
+   * `maskDensity` is measured from.
+   */
   baseline: number;
   /**
    * How much of the slow variation in density is removed from the values
    * shown, from `0` to `1`. Slow means wider than 16 voxels.
    */
   flatten: number;
+  /**
+   * Leaves out contamination: material whose density, averaged over about 4
+   * voxels, passes `baseline` by more than this. Rays through it show what
+   * lies in front or behind. `0` turns it off.
+   */
+  maskDensity: number;
+  /** How far around contamination the mask reaches, in voxels. */
+  maskRadius: number;
   /**
    * Extra contrast for rays that average many depths, which would otherwise
    * look washed out next to rays that found one feature. Rays average when
@@ -199,6 +210,8 @@ export class VolumeLayer extends Layer implements ChannelsEnabled {
     smoothRadius: 5,
     baseline: 0,
     flatten: 0,
+    maskDensity: 0,
+    maskRadius: 6,
     spreadGain: 0,
     tintSharpness: 0,
     tintConfidence: [0.5, 1.5],
@@ -647,6 +660,11 @@ export class VolumeLayer extends Layer implements ChannelsEnabled {
       u_synthClip: this.synthetic.clip,
       u_synthFlatten: [this.synthetic.flatten, this.synthetic.baseline],
       u_synthSmoothRadius: this.synthetic.smoothRadius,
+      u_synthMask: [
+        this.synthetic.maskDensity,
+        this.synthetic.baseline,
+        this.synthetic.maskRadius,
+      ],
       u_synthExtra:
         this.synthetic.tint === "orientation"
           ? 2

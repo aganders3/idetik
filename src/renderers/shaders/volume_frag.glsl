@@ -61,6 +61,9 @@ uniform float u_synthTintSharpness;
 // Fraction of the slow density variation to remove, and the value it varies about
 uniform vec2 u_synthFlatten;
 uniform float u_synthSmoothRadius;
+// Density past the baseline that marks contamination, the baseline, and how
+// far in voxels the mask reaches around it. A density of 0 turns it off.
+uniform vec3 u_synthMask;
 // 0 none, 1 view-space gradient, 2 view-space structure tensor, 3 depth
 // and salience averaged by salience alone
 uniform int u_synthExtra;
@@ -149,6 +152,23 @@ float salienceSquared(vec3 uvw) {
   ), u_synthClip.x, u_synthClip.y);
   float salience = max(u_synthSign * (levels.x - levels.y) / u_synthSigma.w, 0.0);
   return salience * salience;
+}
+
+// How far a point is into contamination, 1 being the limit
+float contamination(vec3 uvw) {
+  float level = float(textureLod(u_channel0Sampler, uvw, u_synthLod + 2.0).r);
+  return u_synthSign * (level - u_synthMask.y) / u_synthMask.x;
+}
+
+// 0 in and around material much denser than the specimen, 1 elsewhere
+float contaminationMask(vec3 uvw, vec3 texel) {
+  float densest = contamination(uvw);
+  vec3 o = u_synthMask.z * 0.577 * texel;
+  for (int i = 0; i < 8; i++) {
+    vec3 corner = vec3((i & 1) * 2 - 1, (i & 2) - 1, (i & 4) / 2 - 1);
+    densest = max(densest, contamination(uvw + o * corner));
+  }
+  return 1.0 - smoothstep(0.9, 1.1, densest);
 }
 
 // Central differences of the selection band's finer level, per step of `h`
@@ -269,6 +289,12 @@ void main() {
                 float window = mix(u_synthFocus.z, 1.0, exp(-0.5 * offset * offset));
                 weight *= window;
                 floorWeight *= window;
+            }
+            if (u_synthMask.x > 0.0) {
+                float keep = contaminationMask(samplePosition, 1.0 / textureSize);
+                weight *= keep;
+                // A ray that is masked all the way still needs a value
+                floorWeight *= max(keep, 1e-6);
             }
             if (u_synthFront.x > 0.0) {
                 float behind = slabScale * mix(frontEnter, frontExit, (float(i) + 0.5) / float(numSamples));

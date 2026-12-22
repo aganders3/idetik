@@ -261,9 +261,14 @@ void main() {
             }
             float depth = mix(depthEnter, depthExit, (float(i) + 0.5) / float(numSamples));
             float weight = pow(min(salience / u_synthSaturation, 1.0), 2.0 * u_synthSharpness);
+            // The window holds for averaged rays too, or whatever lies outside
+            // it would still wash them out
+            float floorWeight = u_synthFloor;
             if (u_synthFocus.y > 0.0) {
                 float offset = (depth - u_synthFocus.x) / u_synthFocus.y;
-                weight *= mix(u_synthFocus.z, 1.0, exp(-0.5 * offset * offset));
+                float window = mix(u_synthFocus.z, 1.0, exp(-0.5 * offset * offset));
+                weight *= window;
+                floorWeight *= window;
             }
             if (u_synthFront.x > 0.0) {
                 float behind = slabScale * mix(frontEnter, frontExit, (float(i) + 0.5) / float(numSamples));
@@ -277,7 +282,7 @@ void main() {
                 tintWeight = bias * sampleLength *
                     pow(min(salience / u_synthSaturation, 1.0), 2.0 * u_synthTintSharpness);
             }
-            weight = (weight + u_synthFloor) * sampleLength;
+            weight = (weight + floorWeight) * sampleLength;
             if (u_projectionMode == 2) {
                 vec3 bands = u_synthSign * vec3(levels.x - levels.y, levels.y - levels.z, levels.z - levels.w) / u_synthSigma.xyz;
                 sums += weight * vec4(max(bands, 0.0), 1.0);

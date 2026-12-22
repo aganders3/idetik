@@ -557,6 +557,7 @@ export class VolumeLayer extends Layer implements ChannelsEnabled {
       u_scaleGain: s.scaleGain,
       u_tintStrength: s.tintStrength,
       u_depthContrast: s.depthContrast,
+      u_depthCenter: s.focusWidth > 0 ? s.focus : 0.5,
       u_depthFade: s.depthFade,
     };
   }

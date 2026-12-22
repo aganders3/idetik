@@ -126,11 +126,17 @@ const PRESETS: Record<string, Preset> = {
     tintSharpness: 1.5,
     depthContrast: 2.5,
   },
-  // Too crowded to project whole, so only a thin slab is in focus
+  // Too crowded to project whole, and covered in dense contamination, so only
+  // a slab inside the tissue is drawn
   "Mouse brain lift-out (10510)": {
     focus: 0.6,
-    focusWidth: 0.05,
-    window: { dense: 1.2, background: 0.6, clip: 3.2 },
+    focusWidth: 0.035,
+    focusContext: 0,
+    flatten: 1,
+    tintSharpness: 1,
+    tintConfidence: [0.3, 1],
+    depthContrast: 7,
+    window: { dense: 1.5, background: 0.7 },
   },
 };
 

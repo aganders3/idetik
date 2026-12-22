@@ -21,6 +21,8 @@ uniform vec2 u_confidence;
 uniform float u_scaleGain;
 uniform float u_tintStrength;
 uniform float u_depthContrast;
+// Depth that gets the middle of the color ramp
+uniform float u_depthCenter;
 uniform float u_depthFade;
 uniform float u_opacity;
 // Background's place in the display window, and extra contrast about it for
@@ -100,8 +102,8 @@ void main() {
                 confidence = smoothstep(u_tintConfidence.x, u_tintConfidence.y, moments.y);
             }
             confidence *= 1.0 - overlap;
-            // Stretched about the middle, since the specimen rarely fills the box
-            float depth = clamp(0.5 + (tintDepth - 0.5) * u_depthContrast, 0.0, 1.0);
+            // Stretched, since the specimen rarely fills the box
+            float depth = clamp(0.5 + (tintDepth - u_depthCenter) * u_depthContrast, 0.0, 1.0);
             vec3 tint = mix(vec3(0.8), 0.15 + 0.85 * depthColor(depth), confidence * u_tintStrength);
             color = gray * tint * (1.0 - u_depthFade * (1.0 - depth) * confidence);
         }

@@ -13,6 +13,7 @@ const MOUSE_BUTTON_MIDDLE = 1;
 const ORBIT_SPEED = 0.009;
 const PAN_SPEED = 0.001;
 const ZOOM_SPEED = 0.0009;
+const PINCH_SPEED = 0.5;
 const DEFAULT_DAMPING_FACTOR = 0.5;
 const DAMPING_FPS = 60; // Base FPS to normalize damping
 
@@ -32,6 +33,10 @@ export type OrbitControlsProps = {
   dampingFactor?: number;
   /** When the scroll wheel zooms. Defaults to `"always"`. */
   scrollZoom?: ScrollZoomMode;
+  /** Allowed azimuth range in radians. Unlimited by default. */
+  yawLimits?: [number, number];
+  /** Allowed elevation range in radians. Unlimited by default. */
+  pitchLimits?: [number, number];
 };
 
 /**
@@ -72,6 +77,12 @@ export class OrbitControls implements CameraControls {
   private readonly dampingFactor_: number;
   private readonly scrollZoom_: ScrollZoomMode;
 
+  /** Allowed azimuth range in radians, or `undefined` for no limit. */
+  public yawLimits?: [number, number];
+  /** Allowed elevation range in radians, or `undefined` for no limit. */
+  public pitchLimits?: [number, number];
+
+  private readonly pointers_ = new Map<number, [number, number]>();
   private currMouseButton_ = MOUSE_BUTTON_NONE;
   private yawSign_ = 1;
 
@@ -101,6 +112,8 @@ export class OrbitControls implements CameraControls {
     );
 
     this.scrollZoom_ = params?.scrollZoom ?? "always";
+    this.yawLimits = params?.yawLimits;
+    this.pitchLimits = params?.pitchLimits;
 
     this.updateCamera();
   }
@@ -191,6 +204,7 @@ export class OrbitControls implements CameraControls {
 
     this.currPos_.theta = wrapAngle(this.currPos_.theta);
     this.currPos_.radius = Math.max(0.01, this.currPos_.radius);
+    this.applyLimits();
 
     this.updateCamera();
 
@@ -206,6 +220,7 @@ export class OrbitControls implements CameraControls {
   private onPointerDown(event: EventContext) {
     const e = event.event as PointerEvent;
     this.currMouseButton_ = e.button;
+    this.pointers_.set(e.pointerId, [e.clientX, e.clientY]);
     // latch yaw per-drag so it doesn't reverse mid-drag when crossing a pole
     this.yawSign_ = Math.cos(this.currPos_.theta) < 0 ? -1 : 1;
 
@@ -216,8 +231,29 @@ export class OrbitControls implements CameraControls {
     if (this.currMouseButton_ == MOUSE_BUTTON_NONE) return;
 
     const e = event.event as PointerEvent;
-    const dx = e.movementX ?? 0;
-    const dy = e.movementY ?? 0;
+    const last = this.pointers_.get(e.pointerId);
+    if (!last) return;
+    // Touch pointers do not report movementX/Y everywhere
+    const touch = e.pointerType === "touch";
+    const dx = touch ? e.clientX - last[0] : e.movementX;
+    const dy = touch ? e.clientY - last[1] : e.movementY;
+
+    if (this.pointers_.size === 2) {
+      const [other] = [...this.pointers_]
+        .filter(([id]) => id !== e.pointerId)
+        .map(([, position]) => position);
+      const before = Math.hypot(last[0] - other[0], last[1] - other[1]);
+      const after = Math.hypot(e.clientX - other[0], e.clientY - other[1]);
+      if (after > 0) {
+        this.orbitVelocity_.radius += (before / after - 1) * PINCH_SPEED;
+      }
+      this.pan(dx / 2, dy / 2);
+      last[0] = e.clientX;
+      last[1] = e.clientY;
+      return;
+    }
+    last[0] = e.clientX;
+    last[1] = e.clientY;
 
     const doOrbit = this.currMouseButton_ === MOUSE_BUTTON_LEFT && !e.shiftKey;
     const doPan =
@@ -241,9 +277,10 @@ export class OrbitControls implements CameraControls {
   }
 
   private onPointerEnd(event: EventContext) {
-    this.currMouseButton_ = MOUSE_BUTTON_NONE;
-
     const e = event.event as PointerEvent;
+    this.pointers_.delete(e.pointerId);
+    if (this.pointers_.size === 0) this.currMouseButton_ = MOUSE_BUTTON_NONE;
+
     (e.target as Element)?.releasePointerCapture?.(e.pointerId);
   }
 
@@ -265,6 +302,27 @@ export class OrbitControls implements CameraControls {
 
   private zoom(dy: number) {
     this.orbitVelocity_.radius += dy * ZOOM_SPEED;
+  }
+
+  /** Sets the orbit angles, clamped to the limits. */
+  public setAngles(yaw: number, pitch: number) {
+    this.currPos_.phi = yaw;
+    this.currPos_.theta = wrapAngle(pitch);
+    this.applyLimits();
+    this.updateCamera();
+  }
+
+  private applyLimits() {
+    if (this.yawLimits) {
+      const yaw = clamp(wrapAngle(this.currPos_.phi), ...this.yawLimits);
+      if (yaw !== this.currPos_.phi) this.orbitVelocity_.phi = 0;
+      this.currPos_.phi = yaw;
+    }
+    if (this.pitchLimits) {
+      const pitch = clamp(this.currPos_.theta, ...this.pitchLimits);
+      if (pitch !== this.currPos_.theta) this.orbitVelocity_.theta = 0;
+      this.currPos_.theta = pitch;
+    }
   }
 
   private updateCamera() {

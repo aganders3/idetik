@@ -58,6 +58,11 @@ export type IdetikProps = {
   maxConcurrentRequests?: number;
   /** Max GPU texture uploads per frame. Defaults to `4`. */
   maxGpuUploadsPerUpdate?: number;
+  /**
+   * Mip levels generated for floating point chunk textures. Needed by the
+   * volume layer's synthetic projection. Defaults to `1` (no mipmaps).
+   */
+  chunkMipmapLevels?: number;
   /** Controls how the renderer produces the final image. */
   rendererSettings?: RendererSettings;
 };
@@ -217,7 +222,8 @@ export class Idetik {
       () => this.renderer_.gpuTextureBytes,
       memoryLimitBytes,
       params.maxConcurrentRequests,
-      params.maxGpuUploadsPerUpdate
+      params.maxGpuUploadsPerUpdate,
+      params.chunkMipmapLevels
     );
     this.context_ = {
       chunkManager: this.chunkManager_,
@@ -256,6 +262,24 @@ export class Idetik {
   /** The height of the rendering surface in pixels. */
   public get height() {
     return this.renderer_.height;
+  }
+
+  /**
+   * Depth through the slab (0 to 1), spread of depths and salience that a
+   * volume layer's synthetic projection shows under a point of the canvas,
+   * or `null` where nothing was drawn.
+   *
+   * @param clientX - Horizontal position in CSS pixels, as on a pointer event.
+   * @param clientY - Vertical position in CSS pixels, as on a pointer event.
+   */
+  public sampleProjection(clientX: number, clientY: number) {
+    const rect = this.canvas.getBoundingClientRect();
+    const x = ((clientX - rect.left) / rect.width) * this.width;
+    const y = (1 - (clientY - rect.top) / rect.height) * this.height;
+    return (this.renderer_ as WebGLRenderer).readAccumulation(
+      Math.floor(x),
+      Math.floor(y)
+    );
   }
 
   /** The viewports in render order. */

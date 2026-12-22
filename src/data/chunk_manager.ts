@@ -44,7 +44,8 @@ export class ChunkManager {
     getGpuResidentBytes: () => number = () => 0,
     memoryLimitBytes: number = Infinity,
     maxConcurrentRequests: number = DEFAULT_MAX_CONCURRENT_REQUESTS,
-    maxGpuUploadsPerUpdate: number = DEFAULT_MAX_GPU_UPLOADS_PER_UPDATE
+    maxGpuUploadsPerUpdate: number = DEFAULT_MAX_GPU_UPLOADS_PER_UPDATE,
+    private readonly chunkMipmapLevels_ = 1
   ) {
     this.uploadTexture_ = uploadTexture;
     this.disposeTexture_ = disposeTexture;
@@ -271,7 +272,7 @@ export class ChunkManager {
       if (chunk.samples === undefined && chunk.data !== undefined) {
         chunk.samples = sampleChunkData(chunk.data);
       }
-      const texture = Texture3D.createWithChunk(chunk);
+      const texture = Texture3D.createWithChunk(chunk, this.chunkMipmapLevels_);
       this.uploadTexture_(texture);
       store.setChunkTexture(chunk, texture);
       clearChunkData(chunk);

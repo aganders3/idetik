@@ -6,7 +6,8 @@ export type BlendingMode =
   | "additive"
   | "multiply"
   | "subtractive"
-  | "premultipliedOver";
+  | "premultipliedOver"
+  | "accumulate";
 
 export type CullingMode = "none" | "front" | "back" | "both";
 
@@ -164,6 +165,9 @@ export class WebGLState {
           break;
         case "premultipliedOver":
           this.setBlendFunc(this.gl_.ONE, this.gl_.ONE_MINUS_SRC_ALPHA);
+          break;
+        case "accumulate":
+          this.setBlendFunc(this.gl_.ONE, this.gl_.ONE);
           break;
         case "normal":
         default:

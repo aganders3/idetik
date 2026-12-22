@@ -14,6 +14,8 @@ import { WebGLDepthTarget } from "./webgl_depth_target";
 import { WebGLSceneTarget } from "./webgl_scene_target";
 import { WebGLBloomPass } from "./webgl_bloom_pass";
 import { WebGLPresentPass } from "./webgl_present_pass";
+import { WebGLAccumulationTarget } from "./webgl_accumulation_target";
+import { WebGLResolvePass } from "./webgl_resolve_pass";
 import { RenderableObject } from "../core/renderable_object";
 import { Geometry, Primitive } from "../core/geometry";
 import { Box2 } from "../math/box2";
@@ -47,7 +49,9 @@ export class WebGLRenderer extends Renderer {
   private readonly textures_: WebGLTextures;
   private readonly timer_: WebGLTimer;
 
+  private readonly accumulationTarget_: WebGLAccumulationTarget;
   private presentPass_: WebGLPresentPass | null = null;
+  private resolvePass_: WebGLResolvePass | null = null;
   private renderedObjectsPerFrame_ = 0;
   private stencilRef_ = 0;
   private currentViewportSize_: [number, number] = [0, 0];
@@ -105,6 +109,11 @@ export class WebGLRenderer extends Renderer {
       gl,
       this.textures_.reservePersistentUnit()
     );
+
+    this.accumulationTarget_ = new WebGLAccumulationTarget(gl, [
+      this.textures_.reservePersistentUnit(),
+      this.textures_.reservePersistentUnit(),
+    ]);
 
     this.resize(this.canvas.width, this.canvas.height);
   }
@@ -339,8 +348,35 @@ export class WebGLRenderer extends Renderer {
     this.state_.setStencilFunc(this.gl_.NOTEQUAL, this.stencilRef_, 0xff);
   }
 
+  /**
+   * Mean depth, depth spread and salience under a drawing buffer pixel of
+   * the last layer drawn with a resolve pass.
+   */
+  public readAccumulation(x: number, y: number) {
+    const sums = this.accumulationTarget_.read(x, y, 0);
+    const extra = this.accumulationTarget_.read(x, y, 1);
+    if (!sums || !extra || !(sums[3] > 0)) return null;
+    const depth = sums[1] / sums[3];
+    return {
+      depth,
+      spread: Math.sqrt(Math.max(extra[0] / sums[3] - depth * depth, 0)),
+      salience: sums[2] / sums[3],
+    };
+  }
+
   private renderLayer(layer: Layer, camera: Camera, frustum: Frustum) {
-    this.state_.setBlendingMode(layer.blendMode);
+    const resolveUniforms = layer.resolveUniforms;
+    if (resolveUniforms) {
+      this.accumulationTarget_.bind(
+        this.sceneTarget_.width,
+        this.sceneTarget_.height
+      );
+      this.gl_.clearColor(0, 0, 0, 0);
+      this.gl_.clear(this.gl_.COLOR_BUFFER_BIT);
+      this.state_.setBlendingMode("accumulate");
+    } else {
+      this.state_.setBlendingMode(layer.blendMode);
+    }
 
     for (const [coverageGroup, members] of layer.coverageGroups) {
       this.setCoverageStencil(coverageGroup);
@@ -351,6 +387,24 @@ export class WebGLRenderer extends Renderer {
           this.renderedObjectsPerFrame_ += 1;
         }
       }
+    }
+
+    if (resolveUniforms) {
+      this.sceneTarget_.bind(
+        this.sceneTarget_.width,
+        this.sceneTarget_.height,
+        this.sceneTarget_.hdr
+      );
+      this.state_.setStencilTest(false);
+      this.state_.setDepthTesting(false);
+      this.state_.setCullFaceMode("none");
+      this.state_.setBlendingMode("premultipliedOver");
+      this.bindings_.reset();
+      this.resolvePass_ ??= new WebGLResolvePass(this.gl_);
+      this.resolvePass_.render(this.accumulationTarget_, {
+        ...resolveUniforms,
+        u_opacity: layer.opacity,
+      });
     }
   }
 

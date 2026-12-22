@@ -38,7 +38,7 @@ export class Texture3D extends Texture {
     return this.depth_;
   }
 
-  public static createWithChunk(chunk: Chunk) {
+  public static createWithChunk(chunk: Chunk, mipmapLevels = 1) {
     const source = chunk.data;
     if (!source) {
       throw new Error(
@@ -46,13 +46,29 @@ export class Texture3D extends Texture {
       );
     }
 
+    // Integer textures cannot be filtered or mipmapped
+    const data =
+      mipmapLevels > 1 && !(source instanceof Float32Array)
+        ? Float32Array.from(source)
+        : source;
     const texture = new Texture3D(
-      source,
+      data,
       chunk.shape.x,
       chunk.shape.y,
       chunk.shape.z
     );
     texture.unpackAlignment = chunk.rowAlignmentBytes;
+    const isFloat =
+      texture.dataType === "float" || texture.dataType === "half_float";
+    if (mipmapLevels > 1 && isFloat) {
+      const maxDim = Math.max(chunk.shape.x, chunk.shape.y, chunk.shape.z);
+      texture.mipmapLevels = Math.min(
+        mipmapLevels,
+        Math.floor(Math.log2(maxDim)) + 1
+      );
+      texture.minFilter = "linear";
+      texture.maxFilter = "linear";
+    }
     return texture;
   }
 }

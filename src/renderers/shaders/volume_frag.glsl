@@ -5,6 +5,8 @@ precision highp float;
 #include ./common/srgb_to_linear.glsl
 
 layout (location = 0) out vec4 fragColor;
+// Second set of sums for the synthetic projection, unused otherwise
+layout (location = 1) out vec4 fragExtra;
 
 // This shader could be optimised by creating four separate shader variants
 #if defined TEXTURE_DATA_TYPE_INT
@@ -40,6 +42,30 @@ uniform bool u_debugShowDegenerateRays;
 uniform float u_relativeStepSize;
 uniform float u_opacityMultiplier;
 uniform float u_earlyTerminationAlpha;
+
+// Synthetic projection: 0 off, 1 value and depth, 2 scale bands.
+// Sums are written for a resolve pass to normalize.
+uniform int u_projectionMode;
+uniform mat4 u_modelView;
+// Maps a view-space position to depth through the slab, 0 to 1
+uniform vec4 u_slabPlane;
+uniform float u_synthSign;
+uniform vec4 u_synthSigma;
+uniform float u_synthSaturation;
+uniform float u_synthSharpness;
+uniform float u_synthFloor;
+uniform float u_synthLod;
+uniform float u_synthValueLod;
+uniform vec2 u_synthClip;
+uniform float u_synthSmoothRadius;
+// 0 none, 1 view-space gradient, 2 view-space structure tensor
+uniform int u_synthExtra;
+// Depth through the slab that is in focus, the width of that window, and
+// the weight left to everything outside it. A width of 0 turns it off.
+uniform vec3 u_synthFocus;
+// How strongly material nearer the camera is preferred, per slab thickness,
+// and the view depth that preference is measured from
+uniform vec2 u_synthFront;
 
 // Multi-channel support (max 4 channels, could support more with arrays if needed)
 uniform vec4 u_visible;
@@ -82,12 +108,59 @@ vec2 findBoxIntersectionsAlongRay(vec3 rayOrigin, vec3 rayDir, vec3 boxMin, vec3
 vec4 sampleChannels(vec3 uvw) {
   vec4 c = vec4(0.0);
 
-  if (bool(u_visible.x)) c.x = float(texture(u_channel0Sampler, uvw).r);
-  if (bool(u_visible.y)) c.y = float(texture(u_channel1Sampler, uvw).r);
-  if (bool(u_visible.z)) c.z = float(texture(u_channel2Sampler, uvw).r);
-  if (bool(u_visible.w)) c.w = float(texture(u_channel3Sampler, uvw).r);
+  if (bool(u_visible.x)) c.x = float(textureLod(u_channel0Sampler, uvw, 0.0).r);
+  if (bool(u_visible.y)) c.y = float(textureLod(u_channel1Sampler, uvw, 0.0).r);
+  if (bool(u_visible.z)) c.z = float(textureLod(u_channel2Sampler, uvw, 0.0).r);
+  if (bool(u_visible.w)) c.w = float(textureLod(u_channel3Sampler, uvw, 0.0).r);
 
   return (c + u_valueOffset) * u_valueScale;
+}
+
+// Four taps half a texel out, which hides the mip level's voxel grid
+float sampleSmoothLevel(vec3 uvw, float lod, vec3 texel) {
+  vec3 o = 0.5 * exp2(lod) * texel;
+  return 0.25 * (
+    float(textureLod(u_channel0Sampler, uvw + o * vec3(1.0, 1.0, 1.0), lod).r) +
+    float(textureLod(u_channel0Sampler, uvw + o * vec3(1.0, -1.0, -1.0), lod).r) +
+    float(textureLod(u_channel0Sampler, uvw + o * vec3(-1.0, 1.0, -1.0), lod).r) +
+    float(textureLod(u_channel0Sampler, uvw + o * vec3(-1.0, -1.0, 1.0), lod).r)
+  );
+}
+
+// Four successive mip levels of the first channel, in data units. Clipping
+// keeps a few extreme voxels from owning the selection and the display range.
+vec4 sampleLevels(vec3 uvw, vec3 texel) {
+  return clamp(vec4(
+    float(textureLod(u_channel0Sampler, uvw, u_synthLod).r),
+    float(textureLod(u_channel0Sampler, uvw, u_synthLod + 1.0).r),
+    sampleSmoothLevel(uvw, u_synthLod + 2.0, texel),
+    sampleSmoothLevel(uvw, u_synthLod + 3.0, texel)
+  ), u_synthClip.x, u_synthClip.y);
+}
+
+float salienceSquared(vec3 uvw) {
+  vec2 levels = clamp(vec2(
+    float(textureLod(u_channel0Sampler, uvw, u_synthLod + 1.0).r),
+    float(textureLod(u_channel0Sampler, uvw, u_synthLod + 3.0).r)
+  ), u_synthClip.x, u_synthClip.y);
+  float salience = max(u_synthSign * (levels.x - levels.y) / u_synthSigma.w, 0.0);
+  return salience * salience;
+}
+
+// Central differences of the selection band's finer level, per step of `h`
+vec3 levelGradient(vec3 uvw, vec3 h) {
+  float lod = u_synthLod + 1.0;
+  vec3 hi = vec3(
+    float(textureLod(u_channel0Sampler, uvw + vec3(h.x, 0.0, 0.0), lod).r),
+    float(textureLod(u_channel0Sampler, uvw + vec3(0.0, h.y, 0.0), lod).r),
+    float(textureLod(u_channel0Sampler, uvw + vec3(0.0, 0.0, h.z), lod).r)
+  );
+  vec3 lo = vec3(
+    float(textureLod(u_channel0Sampler, uvw - vec3(h.x, 0.0, 0.0), lod).r),
+    float(textureLod(u_channel0Sampler, uvw - vec3(0.0, h.y, 0.0), lod).r),
+    float(textureLod(u_channel0Sampler, uvw - vec3(0.0, 0.0, h.z), lod).r)
+  );
+  return 0.5 * (clamp(hi, u_synthClip.x, u_synthClip.y) - clamp(lo, u_synthClip.x, u_synthClip.y));
 }
 
 vec3 getTextureSize() {
@@ -146,6 +219,83 @@ void main() {
     vec3 stepInWorldSpace = stepIncrement * textureSize * u_voxelScale;
     float worldSpaceStepSize = length(stepInWorldSpace);
     float intensityScale = u_opacityMultiplier * worldSpaceStepSize;
+
+    if (u_projectionMode != 0) {
+        float depthEnter = dot(u_modelView * vec4(entryPoint - 0.5, 1.0), u_slabPlane);
+        float depthExit = dot(u_modelView * vec4(exitPoint - 0.5, 1.0), u_slabPlane);
+        float slabScale = length(u_slabPlane.xyz);
+        float frontEnter = -(u_modelView * vec4(entryPoint - 0.5, 1.0)).z - u_synthFront.y;
+        float frontExit = -(u_modelView * vec4(exitPoint - 0.5, 1.0)).z - u_synthFront.y;
+        float sampleLength = rayLengthInVoxels / float(numSamples);
+        vec3 samplePosition = entryPoint + 0.5 * stepIncrement;
+        vec3 rayDirection = normalize(rayInVoxels + vec3(0.0, 0.0, 1e-6));
+        vec3 lateralA = normalize(cross(rayDirection, abs(rayDirection.x) < 0.9 ? vec3(1.0, 0.0, 0.0) : vec3(0.0, 1.0, 0.0)));
+        vec3 lateralB = cross(rayDirection, lateralA);
+        lateralA *= u_synthSmoothRadius / textureSize;
+        lateralB *= u_synthSmoothRadius / textureSize;
+        vec3 gradientStep = exp2(u_synthLod + 1.0) / textureSize;
+        // Gradients are covectors, so they turn with the inverse transpose
+        mat3 toView = transpose(inverse(mat3(u_modelView)));
+        vec4 sums = vec4(0.0);
+        vec4 extra = vec4(0.0);
+        for (int i = 0; i < numSamples; i++) {
+            vec4 levels = sampleLevels(samplePosition, 1.0 / textureSize);
+            // The band between the second and fourth level picks what to show
+            float salience = max(u_synthSign * (levels.y - levels.w) / u_synthSigma.w, 0.0);
+            if (u_synthSmoothRadius > 0.0) {
+                // Neighbouring rays then pick the same depth, so the result
+                // reads as a slice and not a maximum projection
+                float sum = salience * salience;
+                for (int tap = 0; tap < 8; tap++) {
+                    float angle = 0.7853982 * float(tap);
+                    // Alternate rings, so the footprint is filled and round
+                    float radius = (tap & 1) == 0 ? 1.0 : 0.55;
+                    sum += salienceSquared(samplePosition +
+                        radius * (cos(angle) * lateralA + sin(angle) * lateralB));
+                }
+                salience = sqrt(sum / 9.0);
+            }
+            float depth = mix(depthEnter, depthExit, (float(i) + 0.5) / float(numSamples));
+            float weight = pow(min(salience / u_synthSaturation, 1.0), 2.0 * u_synthSharpness);
+            if (u_synthFocus.y > 0.0) {
+                float offset = (depth - u_synthFocus.x) / u_synthFocus.y;
+                weight *= mix(u_synthFocus.z, 1.0, exp(-0.5 * offset * offset));
+            }
+            if (u_synthFront.x > 0.0) {
+                float behind = slabScale * mix(frontEnter, frontExit, (float(i) + 0.5) / float(numSamples));
+                weight *= exp(clamp(-u_synthFront.x * behind, -30.0, 30.0));
+            }
+            weight = (weight + u_synthFloor) * sampleLength;
+            if (u_projectionMode == 2) {
+                vec3 bands = u_synthSign * vec3(levels.x - levels.y, levels.y - levels.z, levels.z - levels.w) / u_synthSigma.xyz;
+                sums += weight * vec4(max(bands, 0.0), 1.0);
+            } else {
+                float value = u_synthValueLod < 1.0
+                    ? mix(levels.x, levels.y, u_synthValueLod)
+                    : u_synthValueLod < 2.0
+                        ? mix(levels.y, levels.z, u_synthValueLod - 1.0)
+                        : mix(levels.z, levels.w, u_synthValueLod - 2.0);
+                value = (value + u_valueOffset.x) * u_valueScale.x;
+                sums += weight * vec4(value, depth, salience, 1.0);
+                vec3 tail = vec3(0.0);
+                if (u_synthExtra != 0) {
+                    vec3 gradient = levelGradient(samplePosition, gradientStep);
+                    float strength = length(gradient) / u_synthSigma.w;
+                    // Points out of dense material
+                    vec3 direction = -u_synthSign * normalize(toView * (gradient * textureSize) + 1e-20);
+                    vec3 g = strength * direction;
+                    tail = u_synthExtra == 1
+                        ? vec3(g.xy, 0.0)
+                        : vec3(g.x * g.x - g.y * g.y, 2.0 * g.x * g.y, dot(g, g));
+                }
+                extra += weight * vec4(depth * depth, tail);
+            }
+            samplePosition += stepIncrement;
+        }
+        fragColor = sums;
+        fragExtra = extra;
+        return;
+    }
 
     // Step 3 - perform the ray marching and compositing in front to back order
     vec3 position = entryPoint;

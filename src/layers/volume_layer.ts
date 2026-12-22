@@ -72,6 +72,30 @@ export type SyntheticProjection = {
    * makes neighbouring rays agree on a depth. `0` turns it off.
    */
   smoothRadius: number;
+  /** Data value of empty background, which `flatten` and `spreadGain` keep. */
+  baseline: number;
+  /**
+   * How much of the slow variation in density is removed from the values
+   * shown, from `0` to `1`. Slow means wider than 16 voxels.
+   */
+  flatten: number;
+  /**
+   * Extra contrast for rays that average many depths, which would otherwise
+   * look washed out next to rays that found one feature. Rays average when
+   * their salience does not rise above `floor`.
+   */
+  spreadGain: number;
+  /**
+   * Takes the depth tint from the mean depth of the ray's salience raised to
+   * twice this power, leaving out `floor`, so averaged rays keep a color.
+   * `0` uses the same weights as the values. Ignored while `relief` is on.
+   */
+  tintSharpness: number;
+  /**
+   * Salience range, in noise deviations, over which the tint fades in when
+   * `tintSharpness` is on, so noise in empty rays stays gray.
+   */
+  tintConfidence: [number, number];
   /** What color encodes. */
   tint: "none" | "depth" | "scale" | "spread" | "orientation";
   /** Salience range, in noise deviations, over which the tint fades in. */
@@ -173,6 +197,11 @@ export class VolumeLayer extends Layer implements ChannelsEnabled {
     valueLod: 0,
     clip: [-3e38, 3e38],
     smoothRadius: 5,
+    baseline: 0,
+    flatten: 0,
+    spreadGain: 0,
+    tintSharpness: 0,
+    tintConfidence: [0.5, 1.5],
     tint: "depth",
     confidence: [0.3, 1.5],
     invert: false,
@@ -500,11 +529,22 @@ export class VolumeLayer extends Layer implements ChannelsEnabled {
     this.invalidate();
   }
 
+  private get usesTintMoment() {
+    const { tint, relief, tintSharpness } = this.synthetic;
+    return tint === "depth" && relief <= 0 && tintSharpness > 0;
+  }
+
   /** @hidden */
   public override get resolveUniforms() {
     if (this.projection !== "synthetic") return null;
     const s = this.synthetic;
+    const [low, high] = this.channelProps_?.find((c) => c.visible !== false)
+      ?.contrastLimits ?? [0, 1];
     return {
+      u_baseline: (s.baseline - low) / (high - low),
+      u_spreadGain: s.spreadGain,
+      u_tintMoment: Number(this.usesTintMoment),
+      u_tintConfidence: s.tintConfidence,
       u_tint: ["none", "depth", "scale", "spread", "orientation"].indexOf(
         s.tint
       ),
@@ -604,13 +644,17 @@ export class VolumeLayer extends Layer implements ChannelsEnabled {
       u_synthLod: this.synthetic.lod,
       u_synthValueLod: this.synthetic.valueLod,
       u_synthClip: this.synthetic.clip,
+      u_synthFlatten: [this.synthetic.flatten, this.synthetic.baseline],
       u_synthSmoothRadius: this.synthetic.smoothRadius,
       u_synthExtra:
         this.synthetic.tint === "orientation"
           ? 2
           : this.synthetic.relief > 0
             ? 1
-            : 0,
+            : this.usesTintMoment
+              ? 3
+              : 0,
+      u_synthTintSharpness: this.synthetic.tintSharpness,
       u_synthFront: [this.synthetic.frontBias, this.slabViewDepth_],
       u_synthFocus: [
         this.synthetic.focus,

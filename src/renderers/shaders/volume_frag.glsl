@@ -57,8 +57,12 @@ uniform float u_synthFloor;
 uniform float u_synthLod;
 uniform float u_synthValueLod;
 uniform vec2 u_synthClip;
+uniform float u_synthTintSharpness;
+// Fraction of the slow density variation to remove, and the value it varies about
+uniform vec2 u_synthFlatten;
 uniform float u_synthSmoothRadius;
-// 0 none, 1 view-space gradient, 2 view-space structure tensor
+// 0 none, 1 view-space gradient, 2 view-space structure tensor, 3 depth
+// and salience averaged by salience alone
 uniform int u_synthExtra;
 // Depth through the slab that is in focus, the width of that window, and
 // the weight left to everything outside it. A width of 0 turns it off.
@@ -265,6 +269,14 @@ void main() {
                 float behind = slabScale * mix(frontEnter, frontExit, (float(i) + 0.5) / float(numSamples));
                 weight *= exp(clamp(-u_synthFront.x * behind, -30.0, 30.0));
             }
+            // The same focus and front bias as the values, but not the floor
+            float tintWeight = 0.0;
+            if (u_synthExtra == 3) {
+                float selected = pow(min(salience / u_synthSaturation, 1.0), 2.0 * u_synthSharpness);
+                float bias = selected > 0.0 ? weight / selected : 0.0;
+                tintWeight = bias * sampleLength *
+                    pow(min(salience / u_synthSaturation, 1.0), 2.0 * u_synthTintSharpness);
+            }
             weight = (weight + u_synthFloor) * sampleLength;
             if (u_projectionMode == 2) {
                 vec3 bands = u_synthSign * vec3(levels.x - levels.y, levels.y - levels.z, levels.z - levels.w) / u_synthSigma.xyz;
@@ -275,10 +287,16 @@ void main() {
                     : u_synthValueLod < 2.0
                         ? mix(levels.y, levels.z, u_synthValueLod - 1.0)
                         : mix(levels.z, levels.w, u_synthValueLod - 2.0);
+                if (u_synthFlatten.x > 0.0) {
+                    float slow = clamp(
+                        sampleSmoothLevel(samplePosition, u_synthLod + 4.0, 1.0 / textureSize),
+                        u_synthClip.x, u_synthClip.y);
+                    value -= u_synthFlatten.x * (slow - u_synthFlatten.y);
+                }
                 value = (value + u_valueOffset.x) * u_valueScale.x;
                 sums += weight * vec4(value, depth, salience, 1.0);
                 vec3 tail = vec3(0.0);
-                if (u_synthExtra != 0) {
+                if (u_synthExtra == 1 || u_synthExtra == 2) {
                     vec3 gradient = levelGradient(samplePosition, gradientStep);
                     float strength = length(gradient) / u_synthSigma.w;
                     // Points out of dense material
@@ -289,6 +307,7 @@ void main() {
                         : vec3(g.x * g.x - g.y * g.y, 2.0 * g.x * g.y, dot(g, g));
                 }
                 extra += weight * vec4(depth * depth, tail);
+                extra.yzw += tintWeight * vec3(depth, salience, 1.0);
             }
             samplePosition += stepIncrement;
         }

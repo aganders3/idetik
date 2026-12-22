@@ -23,6 +23,14 @@ uniform float u_tintStrength;
 uniform float u_depthContrast;
 uniform float u_depthFade;
 uniform float u_opacity;
+// Background's place in the display window, and extra contrast about it for
+// rays that average many depths
+uniform float u_baseline;
+uniform float u_spreadGain;
+// The extra sums hold depth, salience and weight for the tint alone
+uniform bool u_tintMoment;
+// Salience range over which that tint fades in
+uniform vec2 u_tintConfidence;
 
 // The start of the slab is warm, the end is cool
 vec3 depthColor(float depth) {
@@ -53,7 +61,12 @@ void main() {
         // fine, mid and coarse bands as blue, green and red
         color = pow(clamp(mean.zyx * u_scaleGain, 0.0, 1.0), vec3(0.8));
     } else {
-        float gray = clamp(mean.x, 0.0, 1.0);
+        // Rays that cross several features have a wide spread of depths
+        float spread = sqrt(max(extra.x - mean.y * mean.y, 0.0));
+        // Relative to an even average over the whole slab
+        float averaged = min(spread * 3.4641, 1.0);
+        float gain = 1.0 + u_spreadGain * averaged * averaged;
+        float gray = clamp(u_baseline + gain * (mean.x - u_baseline), 0.0, 1.0);
         gray = pow(mix(gray, 1.0 - gray, u_invert), u_gamma);
         if (u_relief > 0.0 && u_tint != 4) {
             const vec3 light = vec3(-0.45, 0.55, 0.7);
@@ -66,8 +79,6 @@ void main() {
         color = vec3(gray);
         float confidence = clamp(
             (mean.z - u_confidence.x) / (u_confidence.y - u_confidence.x), 0.0, 1.0);
-        // Rays that cross several features have a wide spread of depths
-        float spread = sqrt(max(extra.x - mean.y * mean.y, 0.0));
         float overlap = smoothstep(u_spread.x, u_spread.y, spread);
         if (u_tint == 3) {
             vec3 tint = mix(vec3(0.25, 0.85, 1.0), vec3(1.0, 0.35, 0.2), overlap);
@@ -79,9 +90,18 @@ void main() {
             vec3 tint = mix(vec3(0.8), hueColor(hue), coherence * confidence * u_tintStrength);
             color = gray * tint;
         } else if (u_tint == 1) {
+            float tintDepth = mean.y;
+            if (u_tintMoment) {
+                vec2 moments = extra.yz / max(extra.w, 1e-30);
+                tintDepth = moments.x;
+                // No fade for overlap: a ray through several depths already lands
+                // near the middle of the ramp, which is close to neutral
+                overlap = 0.0;
+                confidence = smoothstep(u_tintConfidence.x, u_tintConfidence.y, moments.y);
+            }
             confidence *= 1.0 - overlap;
             // Stretched about the middle, since the specimen rarely fills the box
-            float depth = clamp(0.5 + (mean.y - 0.5) * u_depthContrast, 0.0, 1.0);
+            float depth = clamp(0.5 + (tintDepth - 0.5) * u_depthContrast, 0.0, 1.0);
             vec3 tint = mix(vec3(0.8), 0.15 + 0.85 * depthColor(depth), confidence * u_tintStrength);
             color = gray * tint * (1.0 - u_depthFade * (1.0 - depth) * confidence);
         }

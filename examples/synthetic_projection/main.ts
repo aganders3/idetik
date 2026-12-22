@@ -99,6 +99,35 @@ const FLUORESCENCE: Record<string, Fluorescence> = {
   },
 };
 
+// Rays without a clear feature fall back to an average with the slow density
+// variation removed, and take their tint from salience alone
+type Preset = Partial<VolumeLayer["synthetic"]> & {
+  window?: { dense: number; background: number; clip: number };
+};
+const AVERAGED: Preset = {
+  flatten: 1,
+  floor: 5e-10,
+  spreadGain: 1.5,
+  tintSharpness: 1.5,
+  depthContrast: 2.5,
+  window: { dense: 2.8, background: 1, clip: 6 },
+};
+const PRESETS: Record<string, Preset> = {
+  "Human NPC1-deficient cells (10456)": {
+    ...AVERAGED,
+    floor: 2e-9,
+    spreadGain: 2,
+  },
+  // Averaging makes these vesicles harsher
+  "Mouse synaptic vesicles (10453)": {},
+  // Too crowded to project whole, so only a thin slab is in focus
+  "Mouse brain lift-out (10510)": {
+    focus: 0.6,
+    focusWidth: 0.05,
+    window: { dense: 1.2, background: 0.6, clip: 3.2 },
+  },
+};
+
 const radians = (degrees: number) => (degrees * Math.PI) / 180;
 const clamp = (v: number, lo: number, hi: number) =>
   Math.min(Math.max(v, lo), hi);
@@ -111,6 +140,9 @@ const [path, megavoxels] = fluorescence
   ? [fluorescence.url, fluorescence.megavoxels]
   : (TOMOGRAMS[name] ?? TOMOGRAMS[DEFAULT_TOMOGRAM]);
 const url = q.get("url") ?? path;
+const { window: presetWindow, ...preset } = fluorescence
+  ? {}
+  : (PRESETS[name] ?? AVERAGED);
 // Dense material is dark in a tomogram and bright in fluorescence
 const sign = fluorescence ? 1 : -1;
 // Phones draw fewer pixels to keep the ray march fast
@@ -215,9 +247,9 @@ const depth = zLod.size * zLod.scale;
 // background up to the brightest part of the sample
 const DENSE_SD = fluorescence
   ? Math.max(Math.round((brightest - median) / sd), 4)
-  : 2.8;
-const CLIP_SD = fluorescence ? 2 * DENSE_SD : 3.2;
-const BACKGROUND_SD = fluorescence ? 0 : 1;
+  : (presetWindow?.dense ?? 2.8);
+const CLIP_SD = fluorescence ? 2 * DENSE_SD : (presetWindow?.clip ?? 3.2);
+const BACKGROUND_SD = fluorescence ? 0 : (presetWindow?.background ?? 1);
 // The window's ends, the first being the side dense material is on
 const windowLimits = (dense: number, background: number) => {
   const ends = [median + sign * dense * sd, median - sign * background * sd];
@@ -251,14 +283,17 @@ Object.assign(volume.synthetic, {
   sigma,
   gamma: 0.8,
   clip: [median - CLIP_SD * sd, median + CLIP_SD * sd],
+  baseline: median,
   // Thick samples have no occlusion to say which side is in front
   frontBias: fluorescence ? 6 : 0,
+  ...preset,
 });
 volume.opacityMultiplier = 0.01;
 
 // Orbit controls need a perspective camera, so a long lens stands in for
-// the parallel projection of the microscope
-const fov = Number(q.get("fov") ?? 12);
+// the parallel projection of the microscope. Averaged rays blur towards the
+// edges unless it is nearly parallel.
+const fov = Number(q.get("fov") ?? (fluorescence ? 12 : 2));
 const aspect = innerWidth / innerHeight;
 const fit = Math.max(height, width / aspect, fluorescence ? depth : 0);
 
@@ -376,7 +411,7 @@ gui
 gui.add(s, "frontBias", 0, 12, 0.25).name("front bias").onChange(changed);
 // Double-click a feature to bring its depth into focus
 const focusGui = gui.addFolder("Focus");
-const focus = { on: false, width: 0.08 };
+const focus = { on: s.focusWidth > 0, width: s.focusWidth || 0.08 };
 const applyFocus = () => {
   s.focusWidth = focus.on ? focus.width : 0;
   changed();
@@ -405,6 +440,20 @@ gui
     s.clip = [median - clip * sd, median + clip * sd];
     changed();
   });
+gui.add(s, "flatten", 0, 1, 0.05).onChange(changed);
+const averaging = { floor: Math.log10(s.floor) };
+gui
+  .add(averaging, "floor", -10, -6, 0.1)
+  .name("average weak rays (log10)")
+  .onChange((exponent: number) => {
+    s.floor = 10 ** exponent;
+    changed();
+  });
+gui.add(s, "spreadGain", 0, 4, 0.1).name("averaged contrast").onChange(changed);
+gui
+  .add(s, "tintSharpness", 0, 4, 0.25)
+  .name("tint sharpness")
+  .onChange(changed);
 gui.add(s, "lod", 0, 1, 0.25).name("selection level").onChange(changed);
 gui.add(s, "valueLod", 0, 3, 0.25).name("value level").onChange(changed);
 gui

@@ -123,6 +123,17 @@ export abstract class Layer {
   }
 
   /**
+   * Uniforms for a resolve pass. When not `null` the renderer draws the
+   * layer's objects into a floating point target with additive blending,
+   * then composites that target into the scene with these uniforms.
+   *
+   * @hidden
+   */
+  public get resolveUniforms(): Record<string, number | number[]> | null {
+    return null;
+  }
+
+  /**
    * How the layer's output blends with previously drawn content.
    */
   public get blendMode() {

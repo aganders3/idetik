@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no"
+    />
+    <title>Synthetic projection</title>
+    <link rel="stylesheet" href="../example.css" />
+    <style>
+      html,
+      body,
+      #canvas {
+        touch-action: none;
+      }
+      #notice {
+        position: absolute;
+        left: 12px;
+        bottom: 12px;
+        max-width: calc(100% - 24px);
+        padding: 8px 10px;
+        border-radius: 8px;
+        background: rgb(120 40 20 / 0.85);
+      }
+      #notice:empty {
+        display: none;
+      }
+      @media (max-width: 600px) {
+        .lil-gui.autoPlace {
+          top: 6px;
+          right: 6px;
+          max-height: 60%;
+        }
+        .lil-gui.root > .children {
+          width: min(245px, calc(100vw - 12px));
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="canvas"></canvas>
+    <div id="notice"></div>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

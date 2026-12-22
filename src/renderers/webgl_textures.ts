@@ -27,11 +27,15 @@ export class WebGLTextures {
   private gpuTextureBytes_ = 0;
   private textureCount_ = 0;
   private readFramebuffer_: WebGLFramebuffer | null = null;
+  private readonly floatMipmaps_: boolean;
 
   constructor(gl: WebGL2RenderingContext) {
     this.gl_ = gl;
     this.maxTextureUnits_ = gl.getParameter(gl.MAX_TEXTURE_IMAGE_UNITS);
     this.nextPersistentUnit_ = this.maxTextureUnits_ - 1;
+    this.floatMipmaps_ =
+      gl.getExtension("OES_texture_float_linear") !== null &&
+      gl.getExtension("EXT_color_buffer_float") !== null;
   }
 
   public get gpuTextureBytes() {
@@ -137,6 +141,16 @@ export class WebGLTextures {
 
     this.gl_.activeTexture(this.gl_.TEXTURE0 + index);
 
+    if (
+      texture.mipmapLevels > 1 &&
+      texture.dataType === "float" &&
+      !this.floatMipmaps_
+    ) {
+      texture.mipmapLevels = 1;
+      texture.minFilter = "nearest";
+      texture.maxFilter = "nearest";
+    }
+
     if (!this.textures_.has(texture)) {
       this.generateTexture(texture, info, textureType);
     }
@@ -149,6 +163,7 @@ export class WebGLTextures {
     this.gl_.bindTexture(textureType, textureId);
     this.configureTextureParameters(texture, textureType);
     this.uploadTextureData(texture, info, textureType);
+    if (texture.mipmapLevels > 1) this.gl_.generateMipmap(textureType);
     this.currentTexture_ = null;
 
     texture.needsUpdate = false;
@@ -228,7 +243,11 @@ export class WebGLTextures {
     const maxFilter = this.getFilter(texture.maxFilter, texture);
 
     gl.pixelStorei(gl.UNPACK_ALIGNMENT, texture.unpackAlignment);
-    gl.texParameteri(type, gl.TEXTURE_MIN_FILTER, minFilter);
+    gl.texParameteri(
+      type,
+      gl.TEXTURE_MIN_FILTER,
+      texture.mipmapLevels > 1 ? gl.LINEAR_MIPMAP_LINEAR : minFilter
+    );
     gl.texParameteri(type, gl.TEXTURE_MAG_FILTER, maxFilter);
     gl.texParameteri(type, gl.TEXTURE_WRAP_S, this.getWrapMode(texture.wrapS));
     gl.texParameteri(type, gl.TEXTURE_WRAP_T, this.getWrapMode(texture.wrapT));

@@ -16,7 +16,7 @@ import {
   ImageSourcePolicy,
 } from "../core/image_source_policy";
 import { RenderablePool } from "../utilities/renderable_pool";
-import { vec3 } from "gl-matrix";
+import { mat4, vec3, vec4 } from "gl-matrix";
 import {
   ChannelProps,
   ChannelsEnabled,
@@ -38,6 +38,77 @@ export type VolumeLayerProps = {
 };
 
 const INTERACTIVE_STEP_SIZE_SCALE = 2.0;
+
+/**
+ * Settings for the synthetic projection, which shows each ray's most
+ * salient depth instead of compositing along it.
+ */
+export type SyntheticProjection = {
+  /** `-1` when dense material is dark, `1` when it is bright. */
+  sign: number;
+  /**
+   * Noise standard deviation in data units of the fine, mid and coarse
+   * bands (differences of successive mip levels) and of the selection band
+   * (second level minus fourth).
+   */
+  sigma: [number, number, number, number];
+  /** Selection band strength, in noise deviations, where weight saturates. */
+  saturation: number;
+  /** How strongly the most salient depth dominates the ray. */
+  sharpness: number;
+  /** Weight given to every sample, so empty rays show a plain average. */
+  floor: number;
+  /** Mip level the bands start from. */
+  lod: number;
+  /** Mip level of the values shown. */
+  valueLod: number;
+  /**
+   * Data range the values are clipped to before anything else, so a few
+   * extreme voxels cannot own the selection.
+   */
+  clip: [number, number];
+  /**
+   * Radius in voxels over which salience is averaged across the view, which
+   * makes neighbouring rays agree on a depth. `0` turns it off.
+   */
+  smoothRadius: number;
+  /** What color encodes. */
+  tint: "none" | "depth" | "scale" | "spread" | "orientation";
+  /** Salience range, in noise deviations, over which the tint fades in. */
+  confidence: [number, number];
+  /** Shows dense material bright when `sign` is `-1`. */
+  invert: boolean;
+  gamma: number;
+  /** Brightness of the scale tint. */
+  scaleGain: number;
+  /** How far the depth tint replaces gray, from `0` to `1`. */
+  tintStrength: number;
+  /** Stretches depth about the middle of the volume before coloring. */
+  depthContrast: number;
+  /** How much the farthest material is dimmed, from `0` to `1`. */
+  depthFade: number;
+  /**
+   * Spread of depths along a ray, as a fraction of the slab, over which
+   * the depth tint fades because the pixel shows more than one feature.
+   */
+  spread: [number, number];
+  /** Strength of the relief shading, `0` for none. */
+  relief: number;
+  /** How steep the relief is for a given gradient. */
+  reliefScale: number;
+  /**
+   * How strongly material nearer the camera wins over material behind it,
+   * per slab thickness. Stands in for occlusion in thick or hollow samples.
+   * `0` turns it off.
+   */
+  frontBias: number;
+  /** Depth through the slab that is in focus, from `0` to `1`. */
+  focus: number;
+  /** Width of the focus window as a fraction of the slab. `0` turns it off. */
+  focusWidth: number;
+  /** Weight left to material outside the focus window, from `0` to `1`. */
+  focusContext: number;
+};
 
 /**
  * A layer that renders a chunked multi-channel image source as a 3D
@@ -84,6 +155,43 @@ export class VolumeLayer extends Layer implements ChannelsEnabled {
 
   /** Alpha where a ray stops early. Defaults to `0.99`. */
   public earlyTerminationAlpha = 0.99;
+
+  /**
+   * How rays turn into pixels. `"synthetic"` needs chunk mipmaps, see
+   * `chunkMipmapLevels` on {@link Idetik}. Defaults to `"composite"`.
+   */
+  public projection: "composite" | "synthetic" = "composite";
+
+  /** Settings used when {@link projection} is `"synthetic"`. */
+  public synthetic: SyntheticProjection = {
+    sign: 1,
+    sigma: [1, 1, 1, 1],
+    saturation: 40,
+    sharpness: 3,
+    floor: 1e-10,
+    lod: 0,
+    valueLod: 0,
+    clip: [-3e38, 3e38],
+    smoothRadius: 5,
+    tint: "depth",
+    confidence: [0.3, 1.5],
+    invert: false,
+    gamma: 1,
+    scaleGain: 0.12,
+    tintStrength: 1,
+    depthContrast: 2,
+    depthFade: 0.25,
+    spread: [0.1, 0.3],
+    relief: 0,
+    reliefScale: 2,
+    frontBias: 0,
+    focus: 0.5,
+    focusWidth: 0,
+    focusContext: 0.05,
+  };
+
+  private readonly slabPlane_ = vec4.create();
+  private slabViewDepth_ = 0;
 
   /** Volume ray marching reads scene depth to composite with occluding layers. */
   protected override requiresSceneDepth_ = true;
@@ -338,7 +446,12 @@ export class VolumeLayer extends Layer implements ChannelsEnabled {
     );
 
     const isCameraMoving = viewport.cameraControls?.isMoving ?? false;
-    const stepSizeScale = isCameraMoving ? INTERACTIVE_STEP_SIZE_SCALE : 1.0;
+    // The synthetic projection picks one depth per ray, and coarser steps
+    // make that pick jump while the camera moves
+    const stepSizeScale =
+      isCameraMoving && this.projection !== "synthetic"
+        ? INTERACTIVE_STEP_SIZE_SCALE
+        : 1.0;
     const stepSizeChanged = stepSizeScale !== this.interactiveStepSizeScale_;
 
     this.interactiveStepSizeScale_ = stepSizeScale;
@@ -346,10 +459,66 @@ export class VolumeLayer extends Layer implements ChannelsEnabled {
     const chunksChanged = this.updateChunks();
     const orderChanged = this.rebuildObjects(viewport.camera);
     const appearanceChanged = this.updateAppearanceState();
+    if (this.projection === "synthetic") {
+      this.updateSlabPlane(viewport.camera);
+    }
 
     return (
       chunksChanged || orderChanged || stepSizeChanged || appearanceChanged
     );
+  }
+
+  // Depth is measured through the slab along the layer's z axis, from 0 at
+  // its start, so a feature keeps its color as the camera moves
+  private updateSlabPlane(camera: Camera) {
+    let near = -Infinity;
+    let far = Infinity;
+    const center = vec3.create();
+    for (const volume of this.currentVolumes_.values()) {
+      near = Math.max(near, volume.boundingBox.max[2]);
+      far = Math.min(far, volume.boundingBox.min[2]);
+      vec3.add(center, center, volume.boundingBox.max);
+      vec3.add(center, center, volume.boundingBox.min);
+    }
+    vec3.scale(center, center, 0.5 / Math.max(this.currentVolumes_.size, 1));
+    vec3.transformMat4(center, center, camera.viewMatrix);
+    this.slabViewDepth_ = -center[2];
+    const toWorld = mat4.invert(mat4.create(), camera.viewMatrix);
+    if (!(far < near) || !toWorld) return;
+    const scale = 1 / (near - far);
+    vec4.set(
+      this.slabPlane_,
+      toWorld[2] * scale,
+      toWorld[6] * scale,
+      toWorld[10] * scale,
+      (toWorld[14] - far) * scale
+    );
+  }
+
+  /** Marks the synthetic projection settings as changed. */
+  public invalidateProjection() {
+    this.invalidate();
+  }
+
+  /** @hidden */
+  public override get resolveUniforms() {
+    if (this.projection !== "synthetic") return null;
+    const s = this.synthetic;
+    return {
+      u_tint: ["none", "depth", "scale", "spread", "orientation"].indexOf(
+        s.tint
+      ),
+      u_spread: s.spread,
+      u_relief: s.relief,
+      u_reliefScale: s.reliefScale,
+      u_invert: Number(s.invert),
+      u_gamma: s.gamma,
+      u_confidence: s.confidence,
+      u_scaleGain: s.scaleGain,
+      u_tintStrength: s.tintStrength,
+      u_depthContrast: s.depthContrast,
+      u_depthFade: s.depthFade,
+    };
   }
 
   private updateAppearanceState(): boolean {
@@ -420,6 +589,34 @@ export class VolumeLayer extends Layer implements ChannelsEnabled {
         this.relativeStepSize * this.interactiveStepSizeScale_,
       u_opacityMultiplier: this.opacityMultiplier,
       u_earlyTerminationAlpha: this.earlyTerminationAlpha,
+      u_projectionMode:
+        this.projection !== "synthetic"
+          ? 0
+          : this.synthetic.tint === "scale"
+            ? 2
+            : 1,
+      u_slabPlane: this.slabPlane_,
+      u_synthSign: this.synthetic.sign,
+      u_synthSigma: this.synthetic.sigma,
+      u_synthSaturation: this.synthetic.saturation,
+      u_synthSharpness: this.synthetic.sharpness,
+      u_synthFloor: this.synthetic.floor,
+      u_synthLod: this.synthetic.lod,
+      u_synthValueLod: this.synthetic.valueLod,
+      u_synthClip: this.synthetic.clip,
+      u_synthSmoothRadius: this.synthetic.smoothRadius,
+      u_synthExtra:
+        this.synthetic.tint === "orientation"
+          ? 2
+          : this.synthetic.relief > 0
+            ? 1
+            : 0,
+      u_synthFront: [this.synthetic.frontBias, this.slabViewDepth_],
+      u_synthFocus: [
+        this.synthetic.focus,
+        this.synthetic.focusWidth,
+        this.synthetic.focusContext,
+      ],
     };
   }
 }
